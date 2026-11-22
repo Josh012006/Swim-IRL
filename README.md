@@ -824,7 +824,6 @@ Swim-IRL/
 ## Future work
 
 - Cross-species comparison
-- IRL on molecular motors or regulatory networks
 - Link between the inferred reward and a signaling pathway
 - Modular/transferable reward
 - Bridge toward encoding a policy in a molecular substrate
