@@ -48,6 +48,7 @@ from stable_baselines3.common.monitor import Monitor
 from imitation.algorithms.adversarial.airl import AIRL
 from imitation.rewards.reward_nets import BasicShapedRewardNet, RewardNet
 from imitation.data.types import TrajectoryWithRew
+from imitation.util import logger as imit_logger
 
 from sim.nanogoal_adapter import create_env, flatten_observation, load_test_seeds, SeedModeEnv
 
@@ -164,6 +165,18 @@ def train_airl(
     timesteps)"), never silently under-runs the requested chunk the way
     SB3's own policy.learn() does in irl/gcl.py.
 
+    tb_log_dir/tb_log_name: if given, everything imitation logs (the
+    discriminator's disc/* scalars AND the generator's gen/* PPO scalars,
+    under imitation's raw/ and mean/ prefixes) is written as TensorBoard
+    events to tb_log_dir/tb_log_name, plus stdout and a progress.csv in
+    the same folder. This has to go through imitation's own logger
+    (custom_logger below), NOT PPO(tensorboard_log=...): AIRL's
+    constructor replaces its gen_algo's logger with its own
+    (AdversarialTrainer.__init__ -> gen_algo.set_logger(self.logger)),
+    so a tensorboard_log passed to PPO is silently discarded, and
+    imitation's default logger only writes stdout/log/csv to a temp
+    folder, never TensorBoard (verified against imitation==1.0.1).
+
     Returns (reward_net, gen_algo) -- reward_net.predict(...) gives the
     recovered state-only reward; gen_algo is the trained policy, usable
     directly with eval.recovery_continuous.evaluate_policy_under_true_reward.
@@ -199,8 +212,16 @@ def train_airl(
         timesteps_done = latest_checkpoint_timesteps
         print(f"[checkpoint] resuming from {timesteps_done}/{n_training_steps} timesteps")
     else:
-        gen_algo = PPO("MlpPolicy", venv, seed=seed, verbose=1, device="cpu",
-                       tensorboard_log=tb_log_dir)
+        # No tensorboard_log here on purpose -- see the tb_log_dir note in
+        # the docstring: AIRL overrides gen_algo's logger anyway.
+        gen_algo = PPO("MlpPolicy", venv, seed=seed, verbose=1, device="cpu")
+
+    custom_logger = None
+    if tb_log_dir:
+        custom_logger = imit_logger.configure(
+            folder=os.path.join(tb_log_dir, tb_log_name),
+            format_strs=["tensorboard", "stdout", "csv"],
+        )
 
     airl_trainer = AIRL(
         demonstrations=imitation_demonstrations,
@@ -220,6 +241,7 @@ def train_airl(
         # Limitations. GCL has no equivalent built-in check surfacing the
         # same risk, but is not necessarily immune to it either.
         allow_variable_horizon=True,
+        custom_logger=custom_logger,
     )
 
     while timesteps_done < n_training_steps:

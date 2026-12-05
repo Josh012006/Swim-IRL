@@ -111,3 +111,30 @@ def test_seed_mode_is_respected_in_airl_env():
         f"SeedModeEnv drew seeds outside the easy pool: "
         f"{[s for s in captured if s not in easy_seed_set]}"
     )
+
+def test_train_airl_writes_tensorboard_events(tmp_path):
+    """Regression test: tb_log_dir used to be silently ignored (imitation's
+    AIRL overrides gen_algo's logger), so no TensorBoard files were ever
+    written for AIRL runs. Checks that events for both the discriminator
+    (disc/*) and the generator (gen/*) land in tb_log_dir/tb_log_name."""
+    pytest.importorskip("tensorboard")
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    rng = np.random.default_rng(0)
+    demonstrations, _stats = generate_nanogoal_demonstrations(
+        NANOGOAL_PATH, model_difficulty="easy", seed_mode="easy",
+        n_target_successes=5, rng=rng,
+    )
+    train_airl(
+        NANOGOAL_PATH, demonstrations, seed_mode="easy",
+        n_training_steps=4096, demo_batch_size=8,
+        tb_log_dir=str(tmp_path), tb_log_name="airl_test",
+    )
+
+    run_dir = tmp_path / "airl_test"
+    assert run_dir.is_dir(), f"no TensorBoard folder created at {run_dir}"
+    acc = EventAccumulator(str(run_dir))
+    acc.Reload()
+    tags = acc.Tags()["scalars"]
+    assert any("disc/" in tag for tag in tags), f"no discriminator scalars among {tags}"
+    assert any("gen/" in tag for tag in tags), f"no generator scalars among {tags}"
