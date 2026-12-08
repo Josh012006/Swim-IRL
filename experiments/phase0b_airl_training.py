@@ -14,6 +14,17 @@ Usage (local smoke test):
 
 Usage (real run, one cell, meant for a remote/background machine):
     python -m experiments.phase0b_airl_training --seed 0 --cell easy_easy --n-envs 4
+
+Usage (stabilized variant, see STABILIZED_PARAMS below):
+    python -m experiments.phase0b_airl_training --seed 0 --cell easy_easy --n-envs 2 --variant stabilized
+
+VARIANTS: "default" is the original configuration (nothing changes for
+existing cells, checkpoints or models). "stabilized" turns on the
+stabilization knobs of irl.airl_wrapper.train_airl together; its outputs
+get a "_stabilized" suffix (checkpoints/airl_easy_easy_stabilized/,
+models/phase0b_airl_easy_easy_stabilized_*) so it can NEVER resume from, or
+overwrite, the default variant's checkpoints and models -- including with
+--fresh, which only clears the variant's own checkpoint directory.
 """
 import argparse
 import os
@@ -35,6 +46,55 @@ CHECKPOINT_EVERY_TIMESTEPS = 1_000_000  # must be >= gen_algo's own n_steps
                                           # (2048 default) -- see
                                           # irl/airl_wrapper.py docstring
 
+# What the original 180M-step easy_easy run used -- every value is the
+# library default, kept explicit so it is visible what "stabilized" changes.
+DEFAULT_PARAMS = dict(
+    ent_coef=0.0,
+    normalize_reward=False,
+    disc_lr=None,                # None -> imitation's default Adam lr (1e-3)
+    n_disc_updates_per_round=2,  # imitation's default
+    demo_batch_size=64,
+    total_timesteps=None,        # None -> BUDGET[seed_mode]["total_timesteps"]
+)
+
+# Preset for the follow-up run to the easy_easy diagnosis (checkpoint scans
+# of the 180M-step run: success never above ~0.37 on 60 seeds vs 0.73 for
+# the expert, discriminator saturated from ~10M steps, policy std collapsed
+# to ~0.03, learned reward at ~1e2 per step). All five changes are applied
+# TOGETHER, so a gain cannot be attributed to any single one -- this is a
+# "does a sane configuration reach the expert at all" run, not an ablation.
+# The VALUES are untested starting guesses, not tuned:
+#   ent_coef=0.01          the usual PPO entropy bonus, sized for a
+#                          unit-scale reward (hence normalize_reward)
+#   normalize_reward=True  generator reward / running RMS, no centering
+#   disc_lr=3e-4           ~3x slower than imitation's 1e-3 ...
+#   n_disc_updates_per_round=1   ... and half the updates per round
+#   demo_batch_size=256    4x larger expert/generator batches per update
+#   total_timesteps=30M    past the 36-40M window where the first run's
+#                          success rate fell, while staying ~2 days on the
+#                          2-vCPU runner (~157 env steps/s). Checkpoints are
+#                          written every 1M, so the run can be stopped early
+#                          and finalized with experiments/finalize_airl_checkpoint.py.
+STABILIZED_PARAMS = dict(
+    ent_coef=0.01,
+    normalize_reward=True,
+    disc_lr=3e-4,
+    n_disc_updates_per_round=1,
+    demo_batch_size=256,
+    total_timesteps=30_000_000,
+)
+
+VARIANTS = {"default": DEFAULT_PARAMS, "stabilized": STABILIZED_PARAMS}
+
+
+def output_name(model_difficulty: str, seed_mode: str, variant: str) -> str:
+    """Name used for checkpoint dir, models/ files and TensorBoard run --
+    plain "easy_easy" for the default variant (unchanged from before),
+    "easy_easy_stabilized" otherwise. Evaluation scripts take it as --cell:
+    they only read the model difficulty off its first "_"-separated part."""
+    base = f"{model_difficulty}_{seed_mode}"
+    return base if variant == "default" else f"{base}_{variant}"
+
 
 def run_cell(
     model_difficulty: str,
@@ -43,8 +103,15 @@ def run_cell(
     n_envs: int,
     seed: int,
     fresh: bool = False,
+    variant: str = "default",
+    overrides: dict | None = None,
 ) -> dict:
+    airl_params = {**VARIANTS[variant], **{k: v for k, v in (overrides or {}).items() if v is not None}}
     params = QUICK_PARAMS if quick else BUDGET[seed_mode]
+    total_timesteps = (
+        params["total_timesteps"] if quick or airl_params["total_timesteps"] is None
+        else airl_params["total_timesteps"]
+    )
     rng = np.random.default_rng(seed)
 
     demonstrations, demo_stats = generate_nanogoal_demonstrations(
@@ -52,7 +119,9 @@ def run_cell(
         n_target_successes=params["n_target_successes"], rng=rng,
     )
 
-    cell_name = f"{model_difficulty}_{seed_mode}"
+    cell_name = output_name(model_difficulty, seed_mode, variant)
+    print(f"[run_cell] variant={variant} outputs={cell_name} "
+          f"total_timesteps={total_timesteps} airl_params={airl_params}")
     checkpoint_dir = f"experiments/results/checkpoints/airl_{cell_name}"
 
     # Same reasoning as phase0b_gcl_training.py's run_cell -- checkpoint_dir
@@ -66,13 +135,18 @@ def run_cell(
 
     reward_net, recovered_policy = train_airl(
         NANOGOAL_PATH, demonstrations, seed_mode,
-        n_training_steps=params["total_timesteps"],
+        n_training_steps=total_timesteps,
+        demo_batch_size=airl_params["demo_batch_size"],
         n_envs=n_envs,
         seed=seed,
         checkpoint_dir=checkpoint_dir,
         checkpoint_every=2048 if quick else CHECKPOINT_EVERY_TIMESTEPS,
         tb_log_dir="logs/tensorboard/phase0b_airl",
         tb_log_name=cell_name,
+        ent_coef=airl_params["ent_coef"],
+        normalize_reward=airl_params["normalize_reward"],
+        disc_lr=airl_params["disc_lr"],
+        n_disc_updates_per_round=airl_params["n_disc_updates_per_round"],
     )
 
     # Final artifacts -- same models/ convention as
@@ -102,7 +176,10 @@ def run_cell(
     return {"demo_stats": demo_stats, "reward_net": reward_net, "gap": gap}
 
 
-def main(seed: int, quick: bool, n_envs: int, single_cell: str | None, fresh: bool) -> None:
+def main(
+    seed: int, quick: bool, n_envs: int, single_cell: str | None, fresh: bool,
+    variant: str = "default", overrides: dict | None = None,
+) -> None:
     os.makedirs("experiments/results", exist_ok=True)
 
     if single_cell is not None:
@@ -120,9 +197,12 @@ def main(seed: int, quick: bool, n_envs: int, single_cell: str | None, fresh: bo
             print(f"WARNING: {model_path} not found -- skipping '{model_difficulty}'")
             continue
 
-        cell_name = f"{model_difficulty}_{seed_mode}"
+        cell_name = output_name(model_difficulty, seed_mode, variant)
         print(f"=== cell {cell_name} ===")
-        result = run_cell(model_difficulty, seed_mode, quick, n_envs, seed, fresh=fresh)
+        result = run_cell(
+            model_difficulty, seed_mode, quick, n_envs, seed,
+            fresh=fresh, variant=variant, overrides=overrides,
+        )
 
         i = MODEL_DIFFICULTIES.index(model_difficulty)
         j = SEED_MODES.index(seed_mode)
@@ -136,15 +216,16 @@ def main(seed: int, quick: bool, n_envs: int, single_cell: str | None, fresh: bo
         )
 
     if single_cell is None:
+        heatmap_suffix = "" if variant == "default" else f"_{variant}"
         plot_recovery_grid_heatmap(
             return_gap_grid, MODEL_DIFFICULTIES, SEED_MODES,
             metric_name="AIRL: return gap (expert - recovered, under true reward)",
-            output_path="experiments/results/phase0b_airl_return_gap_heatmap.png",
+            output_path=f"experiments/results/phase0b_airl_return_gap_heatmap{heatmap_suffix}.png",
         )
         plot_recovery_grid_heatmap(
             success_gap_grid, MODEL_DIFFICULTIES, SEED_MODES,
             metric_name="AIRL: success rate gap (expert - recovered)",
-            output_path="experiments/results/phase0b_airl_success_gap_heatmap.png",
+            output_path=f"experiments/results/phase0b_airl_success_gap_heatmap{heatmap_suffix}.png",
         )
 
 
@@ -163,5 +244,28 @@ if __name__ == "__main__":
              "starting, instead of auto-resuming from it -- use this whenever "
              "hyperparameters changed since the last run of this cell",
     )
+    parser.add_argument(
+        "--variant", choices=sorted(VARIANTS), default="default",
+        help="hyperparameter preset (see DEFAULT_PARAMS / STABILIZED_PARAMS). "
+             "Non-default variants write to their own checkpoint dir and "
+             "models/ files (suffix _<variant>) and never touch the default "
+             "variant's.",
+    )
+    parser.add_argument("--ent-coef", type=float, default=None, help="override the variant's PPO ent_coef")
+    parser.add_argument("--disc-lr", type=float, default=None, help="override the variant's discriminator lr")
+    parser.add_argument("--n-disc-updates", type=int, default=None,
+                        help="override the variant's n_disc_updates_per_round")
+    parser.add_argument("--demo-batch-size", type=int, default=None, help="override the variant's demo_batch_size")
+    parser.add_argument("--total-timesteps", type=int, default=None,
+                        help="override the variant's (or BUDGET's) total timesteps; ignored with --quick")
+    parser.add_argument("--normalize-reward", dest="normalize_reward", action="store_true", default=None,
+                        help="force reward normalization on (default: the variant's setting)")
+    parser.add_argument("--no-normalize-reward", dest="normalize_reward", action="store_false",
+                        help="force reward normalization off")
     args = parser.parse_args()
-    main(args.seed, args.quick, args.n_envs, args.cell, args.fresh)
+    overrides = dict(
+        ent_coef=args.ent_coef, disc_lr=args.disc_lr, n_disc_updates_per_round=args.n_disc_updates,
+        demo_batch_size=args.demo_batch_size, total_timesteps=args.total_timesteps,
+        normalize_reward=args.normalize_reward,
+    )
+    main(args.seed, args.quick, args.n_envs, args.cell, args.fresh, args.variant, overrides)

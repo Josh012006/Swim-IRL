@@ -79,6 +79,11 @@ TRAIN_AIRL_MEDIUM_EASY=false
 FRESH_AIRL_MEDIUM_EASY=false
 TRAIN_AIRL_MEDIUM_EASY_MEDIUM=false
 FRESH_AIRL_MEDIUM_EASY_MEDIUM=false
+# Stabilized AIRL variant (see experiments/phase0b_airl_training.py's
+# STABILIZED_PARAMS): own checkpoints/models/logs, never touches the default
+# variant's.
+TRAIN_AIRL_EASY_EASY_STABILIZED=false
+FRESH_AIRL_EASY_EASY_STABILIZED=false
 
 while IFS='=' read -r key value || [ -n "$key" ]; do
   [ -z "$key" ] && continue
@@ -99,6 +104,8 @@ while IFS='=' read -r key value || [ -n "$key" ]; do
     fresh_airl_medium_easy)        FRESH_AIRL_MEDIUM_EASY="$value" ;;
     train_airl_medium_easy_medium) TRAIN_AIRL_MEDIUM_EASY_MEDIUM="$value" ;;
     fresh_airl_medium_easy_medium) FRESH_AIRL_MEDIUM_EASY_MEDIUM="$value" ;;
+    train_airl_easy_easy_stabilized) TRAIN_AIRL_EASY_EASY_STABILIZED="$value" ;;
+    fresh_airl_easy_easy_stabilized) FRESH_AIRL_EASY_EASY_STABILIZED="$value" ;;
   esac
 done < "$FLAG_FILE"
 
@@ -107,6 +114,7 @@ TRAINING_FAILED=false
 log "Phase 0b training started. Run ID: $RUN_ID"
 log "GCL flags:  easy/easy=$TRAIN_GCL_EASY_EASY  easy/easy_medium=$TRAIN_GCL_EASY_EASY_MEDIUM  medium/easy=$TRAIN_GCL_MEDIUM_EASY  medium/easy_medium=$TRAIN_GCL_MEDIUM_EASY_MEDIUM"
 log "AIRL flags: easy/easy=$TRAIN_AIRL_EASY_EASY  easy/easy_medium=$TRAIN_AIRL_EASY_EASY_MEDIUM  medium/easy=$TRAIN_AIRL_MEDIUM_EASY  medium/easy_medium=$TRAIN_AIRL_MEDIUM_EASY_MEDIUM"
+log "AIRL stabilized flags: easy/easy=$TRAIN_AIRL_EASY_EASY_STABILIZED"
 log "n_envs=$N_ENVS"
 
 send_email "🚀 Swim-IRL Phase 0b training started ($SHA)" \
@@ -178,39 +186,45 @@ run_cell() {
                        # hyperparameters changed since its last run would
                        # silently resume the OLD run instead of starting the
                        # new one -- including its TensorBoard step count.
+  local variant="${5:-}"   # optional, AIRL only: e.g. "stabilized" -> --variant, and
+                           # a "_stabilized" suffix on this cell's log/DONE/FAILED names
+                           # (matching the suffix the python side puts on its checkpoints/models)
   local cell="${model}_${seed_mode}"
-  local logfile="$WORK_DIR/logs/phase0b_${algo}_${cell}.log"
+  local tag="${cell}${variant:+_$variant}"
+  local logfile="$WORK_DIR/logs/phase0b_${algo}_${tag}.log"
   local module="experiments.phase0b_${algo}_training"
 
   local fresh_arg=""
   [ "$fresh" = "true" ] && fresh_arg="--fresh"
+  local variant_arg=""
+  [ -n "$variant" ] && variant_arg="--variant $variant"
 
-  log "Starting $algo cell $cell... (fresh=$fresh)"
-  send_email "🟢 Swim-IRL $algo — ${cell} started" \
-    "$algo cell ${cell} started.\nRun ID: $RUN_ID\nCommit: $SHA\nFresh: $fresh"
+  log "Starting $algo cell $tag... (fresh=$fresh)"
+  send_email "🟢 Swim-IRL $algo — ${tag} started" \
+    "$algo cell ${tag} started.\nRun ID: $RUN_ID\nCommit: $SHA\nFresh: $fresh"
 
   RUN_ID="$RUN_ID" "$VENV/python" -u -m "$module" \
-      --seed 0 --n-envs "$N_ENVS" --cell "${model}_${seed_mode}" $fresh_arg \
+      --seed 0 --n-envs "$N_ENVS" --cell "${model}_${seed_mode}" $fresh_arg $variant_arg \
       > "$logfile" 2>&1
   local exit_code=$?
 
   if [ "$exit_code" -eq 0 ]; then
-    touch "$WORK_DIR/logs/phase0b_${algo}_${cell}.DONE"
-    send_email "✅ Swim-IRL $algo — ${cell} complete" \
-      "$algo cell ${cell} finished.\nRun ID: $RUN_ID\nCommit: $SHA"
-    log "$algo cell $cell complete."
+    touch "$WORK_DIR/logs/phase0b_${algo}_${tag}.DONE"
+    send_email "✅ Swim-IRL $algo — ${tag} complete" \
+      "$algo cell ${tag} finished.\nRun ID: $RUN_ID\nCommit: $SHA"
+    log "$algo cell $tag complete."
   else
-    echo "exit_code=$exit_code" > "$WORK_DIR/logs/phase0b_${algo}_${cell}.FAILED"
+    echo "exit_code=$exit_code" > "$WORK_DIR/logs/phase0b_${algo}_${tag}.FAILED"
     if [ "$exit_code" -gt 128 ]; then
       local signal_num=$((exit_code - 128))
-      echo "killed by signal $signal_num (128 + $signal_num = $exit_code)" >> "$WORK_DIR/logs/phase0b_${algo}_${cell}.FAILED"
-      log "$algo cell $cell FAILED -- killed by signal $signal_num (exit_code=$exit_code)"
+      echo "killed by signal $signal_num (128 + $signal_num = $exit_code)" >> "$WORK_DIR/logs/phase0b_${algo}_${tag}.FAILED"
+      log "$algo cell $tag FAILED -- killed by signal $signal_num (exit_code=$exit_code)"
     else
-      echo "process-level failure, not a signal" >> "$WORK_DIR/logs/phase0b_${algo}_${cell}.FAILED"
-      log "$algo cell $cell FAILED -- exit_code=$exit_code (not a signal)"
+      echo "process-level failure, not a signal" >> "$WORK_DIR/logs/phase0b_${algo}_${tag}.FAILED"
+      log "$algo cell $tag FAILED -- exit_code=$exit_code (not a signal)"
     fi
-    send_email "❌ Swim-IRL $algo — ${cell} FAILED" \
-      "$algo cell ${cell} failed with exit_code=$exit_code.\nRun ID: $RUN_ID\nCommit: $SHA\n\nLast logs:\n$(tail -50 "$logfile")"
+    send_email "❌ Swim-IRL $algo — ${tag} FAILED" \
+      "$algo cell ${tag} failed with exit_code=$exit_code.\nRun ID: $RUN_ID\nCommit: $SHA\n\nLast logs:\n$(tail -50 "$logfile")"
     TRAINING_FAILED=true
   fi
 }
@@ -226,6 +240,7 @@ mkdir -p "$WORK_DIR/logs"
 [ "$TRAIN_AIRL_EASY_EASY_MEDIUM"   = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy_medium "$FRESH_AIRL_EASY_EASY_MEDIUM"
 [ "$TRAIN_AIRL_MEDIUM_EASY"        = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl medium easy "$FRESH_AIRL_MEDIUM_EASY"
 [ "$TRAIN_AIRL_MEDIUM_EASY_MEDIUM" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl medium easy_medium "$FRESH_AIRL_MEDIUM_EASY_MEDIUM"
+[ "$TRAIN_AIRL_EASY_EASY_STABILIZED" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_STABILIZED" stabilized
 
 # ── Reset flag file ───────────────────────────────────────────────────────────
 log "Resetting train_phase0b.flag..."
@@ -247,6 +262,8 @@ log "Resetting train_phase0b.flag..."
   echo "fresh_airl_medium_easy=false"
   echo "train_airl_medium_easy_medium=false"
   echo "fresh_airl_medium_easy_medium=false"
+  echo "train_airl_easy_easy_stabilized=false"
+  echo "fresh_airl_easy_easy_stabilized=false"
 } > "$FLAG_FILE"
 
 # ── Commit & push ─────────────────────────────────────────────────────────────
@@ -276,6 +293,12 @@ for algo in gcl airl; do
   done
   BODY+=$'\n'
 done
+if [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_stabilized.DONE" ]; then
+  BODY+="✅ airl easy_easy_stabilized complete"$'\n'
+elif [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_stabilized.FAILED" ]; then
+  BODY+="❌ airl easy_easy_stabilized FAILED"$'\n'
+fi
+BODY+=$'\n'
 BODY+='- [ ] Review TensorBoard logs'$'\n'
 BODY+='- [ ] Compare GCL results to AIRL'$'\n'
 BODY+='- [ ] Update README with Phase 0b results'

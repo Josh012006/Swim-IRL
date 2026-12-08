@@ -15,3 +15,5 @@ train_airl_medium_easy=false
 fresh_airl_medium_easy=false
 train_airl_medium_easy_medium=false
 fresh_airl_medium_easy_medium=false
+train_airl_easy_easy_stabilized=false
+fresh_airl_easy_easy_stabilized=false

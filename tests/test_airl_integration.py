@@ -138,3 +138,100 @@ def test_train_airl_writes_tensorboard_events(tmp_path):
     tags = acc.Tags()["scalars"]
     assert any("disc/" in tag for tag in tags), f"no discriminator scalars among {tags}"
     assert any("gen/" in tag for tag in tags), f"no generator scalars among {tags}"
+
+# ---------------------------------------------------------------------------
+# Stabilization knobs (ent_coef / normalize_reward / disc_lr / ...) and the
+# "stabilized" variant of experiments/phase0b_airl_training.py
+# ---------------------------------------------------------------------------
+
+def test_running_rms_norm_rescales_without_centering():
+    """RunningRMSNorm must only RESCALE: no mean subtraction, so a reward
+    stream with a negative mean stays negative (see its docstring -- mean
+    centering would bias an episodic, terminate-on-success task toward
+    staying alive)."""
+    import torch
+    from irl.airl_wrapper import RunningRMSNorm
+
+    norm = RunningRMSNorm(1)
+    # eval mode, as NormalizedRewardNet.predict_processed calls it (in
+    # training mode forward() would first fold the batch into the statistics,
+    # exactly like imitation's RunningNorm): before any statistics -> identity
+    norm.eval()
+    x0 = torch.tensor([-3.0, 2.0])
+    assert torch.allclose(norm(x0), x0, atol=1e-3)
+
+    torch.manual_seed(0)
+    stream = -90.0 + 20.0 * torch.randn(5000)  # mean -90, std 20
+    norm.update_stats(stream)
+    out = norm(stream)
+
+    rms = torch.sqrt(torch.mean(stream ** 2))
+    assert torch.allclose(out, stream / rms, rtol=1e-3), "output must be x / running RMS"
+    assert out.mean() < -0.9, f"mean was shifted: {out.mean().item()} (expected ~ -90/RMS ~ -0.97)"
+    assert torch.sqrt(torch.mean(out ** 2)) == pytest.approx(1.0, abs=1e-2)
+
+
+def test_airl_defaults_unchanged_in_default_variant():
+    """The 'default' variant must reproduce the ORIGINAL configuration --
+    existing runs/checkpoints stay comparable. Guards against a stabilization
+    value silently leaking into the defaults."""
+    from experiments.phase0b_airl_training import VARIANTS, output_name
+
+    d = VARIANTS["default"]
+    assert d["ent_coef"] == 0.0
+    assert d["normalize_reward"] is False
+    assert d["disc_lr"] is None
+    assert d["n_disc_updates_per_round"] == 2
+    assert d["demo_batch_size"] == 64
+    assert d["total_timesteps"] is None
+
+    assert output_name("easy", "easy", "default") == "easy_easy"
+    assert output_name("easy", "easy", "stabilized") == "easy_easy_stabilized"
+    s = VARIANTS["stabilized"]
+    assert s["ent_coef"] > 0 and s["normalize_reward"] is True
+
+
+def test_train_airl_stabilized_knobs_run_checkpoint_and_resume(tmp_path):
+    """normalize_reward/ent_coef/disc_lr/n_disc_updates_per_round together:
+    the loop runs; the returned reward net and the reward_net_ts*.pt
+    checkpoint stay a PLAIN BasicShapedRewardNet (so every evaluation script
+    still loads it); the normalization statistics are saved separately and
+    restored on resume (count keeps growing instead of restarting)."""
+    import torch
+    from imitation.rewards.reward_nets import BasicShapedRewardNet
+    from irl.airl_wrapper import train_airl, FlattenedNanoGoalEnv
+    from sim.nanogoal_adapter import create_env
+
+    rng = np.random.default_rng(0)
+    demonstrations, _stats = generate_nanogoal_demonstrations(
+        NANOGOAL_PATH, model_difficulty="easy", seed_mode="easy",
+        n_target_successes=5, rng=rng,
+    )
+    ckpt = str(tmp_path / "ckpt")
+    kwargs = dict(
+        seed_mode="easy", demo_batch_size=8, checkpoint_dir=ckpt, checkpoint_every=2048,
+        ent_coef=0.01, normalize_reward=True, disc_lr=3e-4, n_disc_updates_per_round=1,
+    )
+    reward_net, gen_algo = train_airl(NANOGOAL_PATH, demonstrations, n_training_steps=4096, **kwargs)
+
+    assert type(reward_net) is BasicShapedRewardNet, type(reward_net)
+    assert gen_algo.ent_coef == 0.01
+    assert gen_algo.num_timesteps == 4096
+
+    # checkpoint compat: plain state_dict loads into a freshly built BasicShapedRewardNet
+    env = FlattenedNanoGoalEnv(create_env(NANOGOAL_PATH))
+    fresh = BasicShapedRewardNet(
+        observation_space=env.observation_space, action_space=env.action_space, use_action=False,
+    )
+    fresh.load_state_dict(torch.load(f"{ckpt}/reward_net_ts4096.pt"))
+
+    norm_state = torch.load(f"{ckpt}/reward_norm_ts4096.pt")
+    count_after_first_run = int(norm_state["count"])
+    assert count_after_first_run > 0, "reward normalization statistics were never updated"
+
+    # resume: 4096 -> 6144 continues from the checkpoint, statistics carried over
+    train_airl(NANOGOAL_PATH, demonstrations, n_training_steps=6144, **kwargs)
+    count_after_resume = int(torch.load(f"{ckpt}/reward_norm_ts6144.pt")["count"])
+    assert count_after_resume > count_after_first_run, (
+        f"normalization stats restarted on resume: {count_after_first_run} -> {count_after_resume}"
+    )

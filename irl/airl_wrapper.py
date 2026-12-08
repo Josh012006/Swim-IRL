@@ -46,11 +46,41 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import SubprocVecEnv, DummyVecEnv
 from stable_baselines3.common.monitor import Monitor
 from imitation.algorithms.adversarial.airl import AIRL
-from imitation.rewards.reward_nets import BasicShapedRewardNet, RewardNet
+from imitation.rewards.reward_nets import BasicShapedRewardNet, NormalizedRewardNet, RewardNet
 from imitation.data.types import TrajectoryWithRew
 from imitation.util import logger as imit_logger
+from imitation.util.networks import RunningNorm
 
 from sim.nanogoal_adapter import create_env, flatten_observation, load_test_seeds, SeedModeEnv
+
+
+class RunningRMSNorm(RunningNorm):
+    """Rescales by a running ROOT-MEAN-SQUARE, WITHOUT subtracting the mean.
+
+    Why not imitation's own RunningNorm: it centers the reward
+    (x - running_mean) / std. For a task like NanoGoal-RL's, where an
+    episode ENDS on success (terminated=True) and runs up to a time cap
+    otherwise, shifting every step's reward by a constant changes what the
+    generator is optimizing: with a mean-centered reward whose raw mean is
+    negative, every step becomes less costly, so staying alive longer
+    looks better relative to reaching the goal and terminating (the
+    classic survival/termination bias of adversarial IRL with episodic
+    tasks). A pure positive rescale leaves the optimal policy of the
+    reward unchanged -- it only brings its scale back to O(1), which is
+    what the generator's value function needs (the run this exists for had
+    per-step rewards around -87 and value_loss ~1e6).
+
+    scale = sqrt(running_var + running_mean**2 + eps) = running RMS of the
+    reward stream. Statistics are the same Chan et al. running moments as
+    RunningNorm's (update_stats is inherited unchanged). Before any batch
+    has been seen the scale is ~1 (identity), as in RunningNorm.
+    """
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.training:
+            with torch.no_grad():
+                self.update_stats(x)
+        return x / torch.sqrt(self.running_var + torch.square(self.running_mean) + self.eps)
 
 
 class FlattenedNanoGoalEnv(gym.ObservationWrapper):
@@ -95,7 +125,7 @@ def _make_env(nanogoal_path, test_seeds, seed_mode, worker_idx, seed):
     return _init
 
 
-def _save_checkpoint(checkpoint_dir: str, reward_net, gen_algo, timesteps_done):
+def _save_checkpoint(checkpoint_dir: str, reward_net, gen_algo, timesteps_done, norm_layer=None):
     # Numbered by timesteps_done (AIRL's natural unit -- it has no
     # discrete "iterations" the way GCL does), NOT overwritten in place
     # -- mirrors irl/gcl.py's own numbered-checkpoint fix, for the same
@@ -108,6 +138,14 @@ def _save_checkpoint(checkpoint_dir: str, reward_net, gen_algo, timesteps_done):
     suffix = f"ts{timesteps_done}"
     torch.save(reward_net.state_dict(), os.path.join(checkpoint_dir, f"reward_net_{suffix}.pt"))
     gen_algo.save(os.path.join(checkpoint_dir, f"gen_algo_{suffix}"))
+    if norm_layer is not None:
+        # Only exists when train_airl(normalize_reward=True). Kept in its OWN
+        # file, NOT merged into reward_net_{suffix}.pt, so that file stays a
+        # plain BasicShapedRewardNet state_dict -- every evaluation script
+        # (evaluate_final_airl_model, scan_airl_checkpoints, ...) rebuilds
+        # that class and load_state_dict()s into it, and would break on the
+        # extra "base."/"normalize_output_layer." keys of the wrapper.
+        torch.save(norm_layer.state_dict(), os.path.join(checkpoint_dir, f"reward_norm_{suffix}.pt"))
     with open(os.path.join(checkpoint_dir, f"state_{suffix}.json"), "w") as f:
         json.dump({"timesteps_done": timesteps_done}, f)
     print(f"[checkpoint] saved at {timesteps_done} timesteps -> {checkpoint_dir}")
@@ -145,6 +183,10 @@ def train_airl(
     checkpoint_every: int = 1_000_000,
     tb_log_dir: str | None = None,
     tb_log_name: str = "airl",
+    ent_coef: float = 0.0,
+    normalize_reward: bool = False,
+    disc_lr: float | None = None,
+    n_disc_updates_per_round: int = 2,
 ) -> tuple[RewardNet, PPO]:
     """Wires our environment/demonstrations into imitation's AIRL
     trainer. The policy (gen_algo) starts from scratch, same reasoning as
@@ -177,6 +219,34 @@ def train_airl(
     imitation's default logger only writes stdout/log/csv to a temp
     folder, never TensorBoard (verified against imitation==1.0.1).
 
+    STABILIZATION KNOBS -- every default below reproduces the ORIGINAL
+    behavior exactly (PPO's default ent_coef=0, imitation's default
+    discriminator optimizer and 2 updates per round, no reward
+    normalization), so runs and checkpoints made before these existed stay
+    comparable. They exist because the 180M-step easy_easy run ended with a
+    saturated discriminator (disc_acc ~0.97 from ~10M steps on), a policy
+    whose std had collapsed to ~0.03 (ent_coef=0), and a learned reward of
+    magnitude ~1e2 per step that the generator's PPO never normalized (see
+    experiments/phase0b_airl_training.py's STABILIZED_PARAMS for the
+    preset that turns them all on together):
+      - ent_coef: PPO entropy bonus; keeps the policy from collapsing to
+        near-determinism (which makes every expert action many standard
+        deviations unlikely under pi and lets the discriminator win through
+        log pi(a|s) instead of through the reward).
+      - normalize_reward: the GENERATOR is trained on the reward divided by
+        its running RMS (RunningRMSNorm above; NOT imitation's mean-centering
+        RunningNorm, see its docstring). The discriminator is unaffected --
+        AIRL's logits use the raw reward net's forward().
+      - disc_lr / n_disc_updates_per_round: slow the discriminator down.
+        disc_lr=None keeps imitation's default Adam lr (1e-3).
+    With normalize_reward=True the returned reward_net and every
+    reward_net_ts*.pt checkpoint is still the plain BasicShapedRewardNet
+    (the un-normalized reward, which is what AIRL's own reward_test also
+    is), so downstream evaluation code is unchanged; the running
+    normalization statistics are saved separately as reward_norm_ts*.pt
+    and restored on resume. ent_coef is baked into the saved PPO: resuming
+    a checkpoint keeps ITS ent_coef, whatever is passed here.
+
     Returns (reward_net, gen_algo) -- reward_net.predict(...) gives the
     recovered state-only reward; gen_algo is the trained policy, usable
     directly with eval.recovery_continuous.evaluate_policy_under_true_reward.
@@ -192,10 +262,17 @@ def train_airl(
 
     imitation_demonstrations = [_to_imitation_trajectory(t) for t in demonstrations]
 
-    reward_net = BasicShapedRewardNet(
+    # base_reward_net is what we save/return (plain BasicShapedRewardNet);
+    # reward_net is what AIRL trains -- the same object, or a
+    # NormalizedRewardNet wrapping it when normalize_reward is on (they
+    # share parameters, so the discriminator's updates reach base_reward_net).
+    base_reward_net = BasicShapedRewardNet(
         observation_space=venv.observation_space,
         action_space=venv.action_space,
         use_action=False,  # state-only, see module docstring
+    )
+    reward_net = (
+        NormalizedRewardNet(base_reward_net, RunningRMSNorm) if normalize_reward else base_reward_net
     )
 
     timesteps_done = 0
@@ -207,14 +284,21 @@ def train_airl(
         assert checkpoint_dir is not None  # narrowing: latest_checkpoint_timesteps is
                                             # only non-None when checkpoint_dir was given
         suffix = f"ts{latest_checkpoint_timesteps}"
-        reward_net.load_state_dict(torch.load(os.path.join(checkpoint_dir, f"reward_net_{suffix}.pt")))
+        base_reward_net.load_state_dict(torch.load(os.path.join(checkpoint_dir, f"reward_net_{suffix}.pt")))
+        if normalize_reward:
+            norm_path = os.path.join(checkpoint_dir, f"reward_norm_{suffix}.pt")
+            if os.path.exists(norm_path):
+                reward_net.normalize_output_layer.load_state_dict(torch.load(norm_path))
+            else:
+                print(f"[checkpoint] WARNING: {norm_path} not found -- reward normalization "
+                      f"statistics restart from scratch (checkpoint written without normalize_reward?)")
         gen_algo = PPO.load(os.path.join(checkpoint_dir, f"gen_algo_{suffix}"), env=venv, device="cpu")
         timesteps_done = latest_checkpoint_timesteps
         print(f"[checkpoint] resuming from {timesteps_done}/{n_training_steps} timesteps")
     else:
         # No tensorboard_log here on purpose -- see the tb_log_dir note in
         # the docstring: AIRL overrides gen_algo's logger anyway.
-        gen_algo = PPO("MlpPolicy", venv, seed=seed, verbose=1, device="cpu")
+        gen_algo = PPO("MlpPolicy", venv, seed=seed, verbose=1, device="cpu", ent_coef=ent_coef)
 
     custom_logger = None
     if tb_log_dir:
@@ -242,6 +326,8 @@ def train_airl(
         # same risk, but is not necessarily immune to it either.
         allow_variable_horizon=True,
         custom_logger=custom_logger,
+        n_disc_updates_per_round=n_disc_updates_per_round,
+        disc_opt_kwargs={"lr": disc_lr} if disc_lr is not None else None,
     )
 
     while timesteps_done < n_training_steps:
@@ -252,7 +338,10 @@ def train_airl(
 
         if checkpoint_dir:
             assert checkpoint_dir is not None  # narrowing: bool(checkpoint_dir) guarantees str
-            _save_checkpoint(checkpoint_dir, reward_net, gen_algo, timesteps_done)
+            _save_checkpoint(
+                checkpoint_dir, base_reward_net, gen_algo, timesteps_done,
+                norm_layer=reward_net.normalize_output_layer if normalize_reward else None,
+            )
 
     venv.close()
-    return reward_net, gen_algo
+    return base_reward_net, gen_algo
