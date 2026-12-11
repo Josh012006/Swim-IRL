@@ -1,4 +1,4 @@
-train=true
+train=false
 train_gcl_easy_easy=false
 fresh_gcl_easy_easy=false
 train_gcl_easy_easy_medium=false
@@ -15,5 +15,5 @@ train_airl_medium_easy=false
 fresh_airl_medium_easy=false
 train_airl_medium_easy_medium=false
 fresh_airl_medium_easy_medium=false
-train_airl_easy_easy_stabilized=true
+train_airl_easy_easy_stabilized=false
 fresh_airl_easy_easy_stabilized=false
