@@ -15,8 +15,9 @@ Usage (local smoke test):
 Usage (real run, one cell, meant for a remote/background machine):
     python -m experiments.phase0b_airl_training --seed 0 --cell easy_easy --n-envs 4
 
-Usage (stabilized variant, see STABILIZED_PARAMS below):
+Usage (stabilized variants, see STABILIZED_PARAMS / STABILIZED_NOENT_PARAMS below):
     python -m experiments.phase0b_airl_training --seed 0 --cell easy_easy --n-envs 2 --variant stabilized
+    python -m experiments.phase0b_airl_training --seed 0 --cell easy_easy --n-envs 2 --variant stabilized_noent
 
 VARIANTS: "default" is the original configuration (nothing changes for
 existing cells, checkpoints or models). "stabilized" turns on the
@@ -84,13 +85,28 @@ STABILIZED_PARAMS = dict(
     total_timesteps=30_000_000,
 )
 
-VARIANTS = {"default": DEFAULT_PARAMS, "stabilized": STABILIZED_PARAMS}
+# Follow-up to the "stabilized" run (easy_easy, 30M steps): its policy std
+# exploded (1 -> ~260, action bounds are +-1) and the mean action saturated
+# (99.5 % of visited states out of bounds) while the learned reward got
+# BETTER (AUC of f alone 0.72 -> 0.91). ent_coef=0.01 is the prime suspect
+# (the entropy bonus is unopposed while the discriminator is at chance, and
+# once actions are clipped the reward gradient vanishes). This preset is
+# IDENTICAL to "stabilized" except ent_coef=0.0, so the pair isolates what
+# the three other changes (reward rescaling, slower discriminator, larger
+# demo batch) bring on their own.
+STABILIZED_NOENT_PARAMS = {**STABILIZED_PARAMS, "ent_coef": 0.0}
+
+VARIANTS = {
+    "default": DEFAULT_PARAMS,
+    "stabilized": STABILIZED_PARAMS,
+    "stabilized_noent": STABILIZED_NOENT_PARAMS,
+}
 
 
 def output_name(model_difficulty: str, seed_mode: str, variant: str) -> str:
     """Name used for checkpoint dir, models/ files and TensorBoard run --
     plain "easy_easy" for the default variant (unchanged from before),
-    "easy_easy_stabilized" otherwise. Evaluation scripts take it as --cell:
+    "easy_easy_stabilized" / "easy_easy_stabilized_noent" otherwise. Evaluation scripts take it as --cell:
     they only read the model difficulty off its first "_"-separated part."""
     base = f"{model_difficulty}_{seed_mode}"
     return base if variant == "default" else f"{base}_{variant}"

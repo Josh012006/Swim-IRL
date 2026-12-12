@@ -190,6 +190,13 @@ def test_airl_defaults_unchanged_in_default_variant():
     s = VARIANTS["stabilized"]
     assert s["ent_coef"] > 0 and s["normalize_reward"] is True
 
+    # "stabilized_noent" must differ from "stabilized" by ent_coef ONLY (it is
+    # the isolating follow-up: what do the other three changes bring alone?)
+    n = VARIANTS["stabilized_noent"]
+    assert n["ent_coef"] == 0.0
+    assert {k: v for k, v in n.items() if k != "ent_coef"} == {k: v for k, v in s.items() if k != "ent_coef"}
+    assert output_name("easy", "easy", "stabilized_noent") == "easy_easy_stabilized_noent"
+
 
 def test_train_airl_stabilized_knobs_run_checkpoint_and_resume(tmp_path):
     """normalize_reward/ent_coef/disc_lr/n_disc_updates_per_round together:

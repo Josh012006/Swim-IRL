@@ -84,6 +84,10 @@ FRESH_AIRL_MEDIUM_EASY_MEDIUM=false
 # variant's.
 TRAIN_AIRL_EASY_EASY_STABILIZED=false
 FRESH_AIRL_EASY_EASY_STABILIZED=false
+# Same preset with ent_coef=0 (STABILIZED_NOENT_PARAMS): isolates the other
+# three changes. Own checkpoints/models/logs again.
+TRAIN_AIRL_EASY_EASY_STABILIZED_NOENT=false
+FRESH_AIRL_EASY_EASY_STABILIZED_NOENT=false
 
 while IFS='=' read -r key value || [ -n "$key" ]; do
   [ -z "$key" ] && continue
@@ -106,6 +110,8 @@ while IFS='=' read -r key value || [ -n "$key" ]; do
     fresh_airl_medium_easy_medium) FRESH_AIRL_MEDIUM_EASY_MEDIUM="$value" ;;
     train_airl_easy_easy_stabilized) TRAIN_AIRL_EASY_EASY_STABILIZED="$value" ;;
     fresh_airl_easy_easy_stabilized) FRESH_AIRL_EASY_EASY_STABILIZED="$value" ;;
+    train_airl_easy_easy_stabilized_noent) TRAIN_AIRL_EASY_EASY_STABILIZED_NOENT="$value" ;;
+    fresh_airl_easy_easy_stabilized_noent) FRESH_AIRL_EASY_EASY_STABILIZED_NOENT="$value" ;;
   esac
 done < "$FLAG_FILE"
 
@@ -114,7 +120,7 @@ TRAINING_FAILED=false
 log "Phase 0b training started. Run ID: $RUN_ID"
 log "GCL flags:  easy/easy=$TRAIN_GCL_EASY_EASY  easy/easy_medium=$TRAIN_GCL_EASY_EASY_MEDIUM  medium/easy=$TRAIN_GCL_MEDIUM_EASY  medium/easy_medium=$TRAIN_GCL_MEDIUM_EASY_MEDIUM"
 log "AIRL flags: easy/easy=$TRAIN_AIRL_EASY_EASY  easy/easy_medium=$TRAIN_AIRL_EASY_EASY_MEDIUM  medium/easy=$TRAIN_AIRL_MEDIUM_EASY  medium/easy_medium=$TRAIN_AIRL_MEDIUM_EASY_MEDIUM"
-log "AIRL stabilized flags: easy/easy=$TRAIN_AIRL_EASY_EASY_STABILIZED"
+log "AIRL stabilized flags: easy/easy=$TRAIN_AIRL_EASY_EASY_STABILIZED  easy/easy noent=$TRAIN_AIRL_EASY_EASY_STABILIZED_NOENT"
 log "n_envs=$N_ENVS"
 
 send_email "🚀 Swim-IRL Phase 0b training started ($SHA)" \
@@ -241,6 +247,7 @@ mkdir -p "$WORK_DIR/logs"
 [ "$TRAIN_AIRL_MEDIUM_EASY"        = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl medium easy "$FRESH_AIRL_MEDIUM_EASY"
 [ "$TRAIN_AIRL_MEDIUM_EASY_MEDIUM" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl medium easy_medium "$FRESH_AIRL_MEDIUM_EASY_MEDIUM"
 [ "$TRAIN_AIRL_EASY_EASY_STABILIZED" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_STABILIZED" stabilized
+[ "$TRAIN_AIRL_EASY_EASY_STABILIZED_NOENT" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_STABILIZED_NOENT" stabilized_noent
 
 # ── Reset flag file ───────────────────────────────────────────────────────────
 log "Resetting train_phase0b.flag..."
@@ -264,6 +271,8 @@ log "Resetting train_phase0b.flag..."
   echo "fresh_airl_medium_easy_medium=false"
   echo "train_airl_easy_easy_stabilized=false"
   echo "fresh_airl_easy_easy_stabilized=false"
+  echo "train_airl_easy_easy_stabilized_noent=false"
+  echo "fresh_airl_easy_easy_stabilized_noent=false"
 } > "$FLAG_FILE"
 
 # ── Commit & push ─────────────────────────────────────────────────────────────
@@ -297,6 +306,11 @@ if [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_stabilized.DONE" ]; then
   BODY+="✅ airl easy_easy_stabilized complete"$'\n'
 elif [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_stabilized.FAILED" ]; then
   BODY+="❌ airl easy_easy_stabilized FAILED"$'\n'
+fi
+if [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_stabilized_noent.DONE" ]; then
+  BODY+="✅ airl easy_easy_stabilized_noent complete"$'\n'
+elif [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_stabilized_noent.FAILED" ]; then
+  BODY+="❌ airl easy_easy_stabilized_noent FAILED"$'\n'
 fi
 BODY+=$'\n'
 BODY+='- [ ] Review TensorBoard logs'$'\n'
