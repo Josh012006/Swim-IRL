@@ -1,4 +1,4 @@
-train=false
+train=true
 train_gcl_easy_easy=false
 fresh_gcl_easy_easy=false
 train_gcl_easy_easy_medium=false
