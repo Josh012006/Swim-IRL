@@ -95,7 +95,8 @@ def labelled(frame: np.ndarray, text: str) -> Image.Image:
     return canvas
 
 
-def side_by_side(expert: dict, recovered: dict, stride: int) -> list[Image.Image]:
+def side_by_side(expert: dict, recovered: dict, stride: int,
+                 recovered_label: str = "GCL-RECOVERED") -> list[Image.Image]:
     n = max(len(expert["frames"]), len(recovered["frames"]))
     out = []
     for i in range(0, n, stride):
@@ -108,7 +109,7 @@ def side_by_side(expert: dict, recovered: dict, stride: int) -> list[Image.Image
         )
         right_img = labelled(
             right,
-            f"GCL-RECOVERED  success={recovered['success']}  "
+            f"{recovered_label}  success={recovered['success']}  "
             f"steps={recovered['steps']}  return={recovered['return']:.1f}",
         )
         combined = Image.new("RGB", (left_img.width + right_img.width, left_img.height))

@@ -1,0 +1,16 @@
+{
+  "cell": "easy_easy",
+  "algorithm": "airl",
+  "n_eval_seeds": 30,
+  "n_component_episodes": 100,
+  "expert_success_rate": 0.8333333333333334,
+  "recovered_success_rate": 0.26666666666666666,
+  "return_gap": 95.39898150850398,
+  "success_rate_gap": 0.5666666666666667,
+  "correlations": {
+    "predicted_vs_dist_goal": -0.48391657099241364,
+    "true_vs_dist_goal": -0.031859441942212574,
+    "predicted_vs_min_lidar": 0.33512860894009827,
+    "true_vs_min_lidar": 0.015364135744606863
+  }
+}
