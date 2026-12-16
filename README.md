@@ -235,7 +235,7 @@ other gradient conditions?
 - [x] Phase 0a — tabular simulation validation
 - [ ] Phase 0b — continuous simulation validation
   - [x] GCL on `easy_easy`: behavioural recovery close to the expert
-  - [ ] AIRL on `easy_easy`: diagnosed, not yet recovering (follow-up experiment running)
+  - [ ] AIRL on `easy_easy`: diagnosed, not yet recovering (three configurations run; next: test the recovered reward on its own)
   - [ ] remaining cells of the 2×2 grid
 - [ ] Phase 1 — state/action representation
 - [ ] Phase 2 — real data
@@ -298,7 +298,7 @@ true one. Metrics and vocabulary: [`docs/overview.md`](docs/overview.md).
 | **GCL** (700 iterations) | **0.767** | 20.0 | −0.364 / +0.654 |
 | AIRL, library defaults (180M steps) | 0.267 | 95.4 | −0.484 / +0.335 |
 | AIRL, stabilized (30M steps) | 0.033 | 133.3 | −0.471 / +0.635 |
-| AIRL, stabilized without entropy bonus (30M steps) | *running* | | |
+| AIRL, stabilized without entropy bonus (30M steps) | 0.100 | 94.2 | −0.149 / +0.252 |
 
 With 30 seeds a success rate has a standard error of about ±0.09, and each
 row is a single training run.
@@ -328,18 +328,26 @@ A 30M-step run applying four changes together (reward rescaling, entropy bonus
 from saturating and produced a **better reward** (AUC of `f` 0.74 → 0.91,
 component correlations comparable with GCL's) — but its policy's std grew to
 ≈ 260 and its mean action left the action bounds (±1) at every visited state,
-so the generator could not use that reward (success 0.033). The four changes
-were bundled, so nothing can be attributed to any single one; the entropy
-bonus is the main suspect and is tested next by the same run with
-`ent_coef = 0`, which is training now.
+so the generator could not use that reward (success 0.033). The same
+configuration **without the entropy bonus** keeps the policy's std bounded
+(≈ 0.03–0.13) — which supports the entropy bonus as the cause of that
+saturation — but the discriminator saturates again, the reward is *not* as
+good (AUC of `f` 0.66; correlations −0.15 / +0.25), and success is 0.10
+(3/30; 95 % interval 0.04–0.26, overlapping the default run's 0.27): the agent
+crosses the map towards the goal, avoids obstacles, then circles near the goal
+until timeout. Two runs of this last configuration (one abandoned at 13M
+steps) already differ visibly, so with one run per arm, differences of ~0.1
+in success are inside the run-to-run spread.
 
 ![Success rate and reward-vs-policy diagnostics, GCL and AIRL variants](docs/figures/airl_easy_easy_summary.png)
 
 What this means for the project: the pipeline *measures* what it should
 (behavioural gap, reward diagnostics), and AIRL's failure on this cell is
 localized rather than mysterious — the reward and the generator are separable
-questions, and the next experiments are designed to separate them (a fresh
-policy trained on the frozen reward; one-at-a-time ablations). Details, the
+questions (a good reward, AUC 0.91, coexisted with a generator that could not
+use it), and the next experiments are designed to separate them: train a fresh
+policy on each frozen reward, then repeat the best configurations over several
+training seeds. Details, the
 checkpoint scans, the training curves and the reasoning:
 [`docs/airl_easy_easy.md`](docs/airl_easy_easy.md);
 plan: [`docs/next_steps.md`](docs/next_steps.md).
@@ -494,16 +502,18 @@ them and rerunning the experiment command recreates them exactly.
 
 - **AIRL on `easy_easy` is not recovering a usable policy yet, and the
   experiments so far are diagnostic, not conclusive.** One training seed per
-  configuration; the default run's own final-model success varies by ≈ 0.1
-  across seed sets and machines. The "stabilized" run changed four things at
-  once (reward rescaling, entropy bonus, slower discriminator, larger demo
-  batch), so its outcome cannot be attributed to any one of them; its values
-  are untested guesses. The conclusion that the discriminator wins through
-  `−log π` rather than the reward, and that the entropy bonus caused the
-  stabilized run's policy saturation, are *hypotheses consistent with the
-  measurements*, not proven by ablation. The evaluated AIRL policy is the
-  generator's, not a fresh policy trained on the frozen reward (same for
-  GCL's). See [`docs/airl_easy_easy.md`](docs/airl_easy_easy.md).
+  configuration (and two runs of the same `stabilized_noent` configuration —
+  one abandoned at 13M steps — already differ visibly); the default run's own
+  final-model success varies by ≈ 0.1 across seed sets and machines, so the
+  success differences between the three AIRL runs are inside the noise. The
+  "stabilized" run changed four things at once and its values are untested
+  guesses; the follow-up without the entropy bonus supports the entropy bonus
+  as the cause of its policy saturation (one run per arm). The conclusion that
+  the default run's discriminator wins through `−log π` rather than the
+  reward, and that reward quality and generator noise are coupled in this
+  setup, remain *hypotheses consistent with the measurements*. The evaluated
+  AIRL policy is the generator's, not a fresh policy trained on the frozen
+  reward (same for GCL's). See [`docs/airl_easy_easy.md`](docs/airl_easy_easy.md).
 
 ## Technologies used
 

@@ -25,7 +25,7 @@ action lies outside the action bounds (computed by
 | GCL (700 iterations) | 0.767 | 20.0 | −0.364 / +0.654 |
 | AIRL default (180M steps) | 0.267 | 95.4 | −0.484 / +0.335 |
 | AIRL stabilized (30M steps) | 0.033 | 133.3 | −0.471 / +0.635 |
-| AIRL stabilized, no entropy bonus (30M) | *running — see section 4* | | |
+| AIRL stabilized, no entropy bonus (30M) | 0.100 | 94.2 | −0.149 / +0.252 |
 
 ## 1. The default run (180M steps): a policy that improves, then degrades
 
@@ -131,53 +131,104 @@ separation is the reason the second experiment is designed as below, and the
 reason a "does the learned reward itself work" test (next-steps item 1) is
 more informative than the generator's score.
 
-## 3. What the stabilized run does and does not show
-
-*Supported by the measurements:*
-the stabilized policy is saturated (std ≈ 260, mean action ≈ 600);
-the discriminator no longer saturates; `f` separates expert from policy
-transitions better than in the default run.
-
-*Hypotheses, not tested:*
-that `ent_coef=0.01` caused the std explosion (the first 3M steps are
-suggestive, no ablation yet); that the other three changes are responsible for
-the better reward; that clipping makes the saturated policy irrecoverable.
-
-*Not yet measured:* variance across training seeds; whether the better reward
-yields a good policy when trained on it in isolation; the other cells of the grid.
-
-## 4. Next experiment: the same configuration without the entropy bonus
+## 3. The same configuration without the entropy bonus (`stabilized_noent`)
 
 `stabilized_noent` is **identical to `stabilized` except `ent_coef = 0`**
 (`STABILIZED_NOENT_PARAMS`; a unit test pins that it differs by this field
-only). Its outputs carry the suffix `_stabilized_noent`
-(`models/phase0b_airl_easy_easy_stabilized_noent_*`,
-`logs/tensorboard/phase0b_airl_easy_easy_stabilized_noent/`) and it cannot
-touch the other runs' files. Same 30M-step budget.
+only; outputs carry the suffix `_stabilized_noent` and cannot touch the other
+runs' files; same 30M-step budget). It tests the entropy-bonus hypothesis, and
+read against the default run it shows what rescaling + slowed discriminator +
+larger demo batch bring on their own.
 
-Reading it together with section 2 (one-field difference, so the pair
-isolates the entropy bonus' effect *given* the three other changes; the
-three other changes' effect is read relative to the default run):
+![Training curves of the stabilized_noent run](figures/airl_easy_easy_stabilized_noent_training_curves.png)
 
-* If the policy no longer explodes and success rises clearly above the default
-  run's range (≈0.2–0.35 on these metrics), the entropy bonus was a main
-  cause of the saturation and rescaling + slowed discriminator + larger batch
-  help on their own.
-* If the policy stays well-behaved but success does not move, the remaining
-  limitation is not the entropy bonus; the AUC and policy diagnostics
-  indicate whether it lies in the reward or in the generator.
-* If it saturates anyway, the cause lies elsewhere (e.g. the unbounded
-  Gaussian policy interacting with action clipping, regardless of the bonus).
+*Curves of the complete 30M-step process (see the note on the restart below).*
 
-Launch it with the flag file (`train_airl_easy_easy_stabilized_noent=true`,
-`fresh_…=true`); evaluate it with the commands in [`overview.md`](overview.md#6-reproducing)
-using `--cell easy_easy_stabilized_noent`. This page and the README will be
-updated with its numbers.
+**Result: success 0.100 (3/30; 0.133 on 60 seeds), return_gap 94.2.**
+
+![Expert (left) vs noent-AIRL policy (right), seed 2314: it heads to the goal, then circles next to it](../experiments/results/visual_eval/phase0b_airl_easy_easy_stabilized_noent_seed2314.gif)
+
+What was measured:
+
+* **The std no longer explodes.** It falls from 1 to ≈ 0.03 by ~10M steps then
+  drifts back to ≈ 0.1 (final 0.088 / 0.077 on the two dimensions); the mean
+  action is out of the bounds at 11 % of visited states (stabilized run: 100 %,
+  default: 5 %). This is the outcome the entropy-bonus hypothesis predicted.
+* **The discriminator saturates again.** Accuracy ≈ 0.95–0.99 between 5M and
+  20M steps (the default run's regime), easing to ≈ 0.84–0.89 over the last
+  5M. Reconstructed accuracy of the final model 0.92; the expert's actions sit
+  at ≈ 4.8σ from the policy (default 22σ, stabilized 1.3σ).
+* **The better reward of the stabilized run is not reproduced.** AUC of `f`
+  alone is 0.66 (default 0.74, stabilized 0.91) and the correlations with
+  goal distance / obstacle proximity are −0.15 / +0.25 (stabilized −0.47 /
+  +0.64, GCL −0.36 / +0.65).
+* **Behaviour: it navigates, then stalls.** On the 6 replayed seeds it reaches
+  the goal once (seed 3817, 285 steps); on the other five it crosses the map
+  towards the goal and avoids obstacles, but then circles or jitters in a small
+  region and runs to the 802-step timeout (GIF above; the seed-1937 episode
+  ends jittering beside an obstacle). Its mean true return on 60 seeds is
+  −5.1, the best of the three AIRL runs (default −38.6, stabilized −78.9),
+  with a lower success rate than the default's (0.13 vs 0.18): it is
+  "safe but not decisive" rather than random.
+* **It was still improving at the end.** Training-time success by 5M-step
+  block: 0.08, 0.05, 0.10, 0.10, 0.13, 0.19; mean true return ≈ −10 over the
+  last 4M steps. Whether more steps would continue the trend is unknown (the
+  180M default run did not improve with budget, but it is a different regime).
+
+**Restart note.** The first process of this run (13.4M steps) was abandoned and
+the service restarted from scratch (the last event file starts again at
+step 1 with a full 30M-step budget); only the second, complete process is
+analysed above. I did not establish why the restart began a fresh run —
+the `stabilized` run had resumed from its checkpoints after interruptions. The
+abandoned attempt is nonetheless informative about variance (next point), and
+its logs remain in the event files.
+
+## 4. What the two stabilized runs show together
+
+*Supported by the measurements:*
+
+1. **The entropy bonus (0.01) is what made the policy saturate.** Same
+   configuration, std ≈ 260 with it and ≤ 0.13 without it. One run per arm,
+   but the effect is two orders of magnitude and the first 3M steps of the
+   stabilized run (discriminator at chance) already showed the drift.
+2. **Rescaling + slowed discriminator + larger batch did not, by themselves,
+   give a clear gain on behaviour.** The noent success (3/30, Wilson 95 %
+   interval 0.04–0.26) overlaps the default's (8/30, 0.14–0.44), and the
+   discriminator still saturates between 5M and 20M steps.
+3. **The good reward of the stabilized run came with the saturated, very
+   noisy policy, not with the other three changes.** The same three changes
+   without the entropy bonus gave a *worse* reward than the default (AUC 0.66
+   vs 0.74).
+4. **Run-to-run variance is large.** The abandoned first attempt of
+   `stabilized_noent` (same configuration) at the same iterations (≈ 11.5M–13.4M
+   steps) had a training success of 0.03 and std 0.02, against 0.13 and 0.04 for
+   the complete run. Combined with the default run's 0.18–0.27 across seed
+   sets, differences of ~0.1 in success between configurations cannot be
+   attributed to the configuration with one run each.
+
+*Hypotheses, not tested:*
+
+* that the stabilized run's high AUC reflects the generator's broad, noisy
+  samples acting as rich negatives for the discriminator (so `f` is forced to
+  read states rather than action sharpness) — i.e. reward quality and policy
+  noise are coupled in this setup;
+* that a small but non-zero entropy coefficient, or a policy kept inside the
+  action bounds, gives the useful part of that regime without the saturation;
+* that clipping makes a saturated policy irrecoverable;
+* that the 30M budget truncates the noent run's improvement.
+
+*Not yet measured:* training-seed variance (needed to read any of the above
+quantitatively); whether the stabilized reward yields a good policy when a
+fresh policy is trained on it in isolation — the cleanest test of the second
+hypothesis and the first item of [`next_steps.md`](next_steps.md); the other
+cells of the grid.
 
 ## 5. Caveats common to all the above
 
-* One training seed per configuration; the default run's own final-model
-  success changes by 0.1 between seed sets and machines.
+* One training seed per configuration (plus one abandoned partial run of
+  `stabilized_noent`, which already differs notably from the completed one);
+  the default run's own final-model success changes by 0.1 between seed sets
+  and machines.
 * AIRL runs with `allow_variable_horizon=True`; episode length can encode
   reward-relevant information (successes are short), so "short = expert" is a
   shortcut available to the discriminator (see the README's Limitations).

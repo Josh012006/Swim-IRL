@@ -16,7 +16,7 @@ run yet are skipped.
 A run interrupted and resumed from checkpoints leaves one TensorBoard event file per
 process, each restarting its iteration counter at 1. The x axis is rebuilt from
 --segment-starts-m (millions of steps at which each file starts, in file order; the
-resume checkpoints). Without it every file is assumed to continue where the previous one
+resume checkpoints; or --last-segment-only when a restart began a fresh run). Without it every file is assumed to continue where the previous one
 ended, which over-counts any iterations recomputed after a resume; the last file's exact
 start is available in progress.csv (`gen/time/total_timesteps`).
 
@@ -127,8 +127,10 @@ def _read_segments(cell: str):
     return segs
 
 
-def training_curves(cell: str, starts_m: list[float] | None) -> None:
+def training_curves(cell: str, starts_m: list[float] | None, last_only: bool = False) -> None:
     segs = _read_segments(cell)
+    if last_only:  # earlier event files belong to a process that was restarted from scratch
+        segs, starts_m = segs[-1:], None
     if not segs:
         raise SystemExit(f"no TensorBoard event files for {cell}")
     n = len(segs)
@@ -151,7 +153,7 @@ def training_curves(cell: str, starts_m: list[float] | None) -> None:
 
     panels = [("gen/train/std", "Policy std (log)", True, None),
               ("disc/disc_acc", "Discriminator accuracy", False, (0.25, 1.0)),
-              ("gen/rollout/success_rate", "Train success rate", False, (0, 0.2)),
+              ("gen/rollout/success_rate", "Train success rate", False, (0, None)),
               ("gen/rollout/ep_rew_mean", "Train true return", False, None)]
     fig, axs = plt.subplots(2, 2, figsize=(7.5, 4.8), sharex=True)
     for ax, (tag, ylabel, log, lim) in zip(axs.ravel(), panels):
@@ -162,7 +164,7 @@ def training_curves(cell: str, starts_m: list[float] | None) -> None:
         if log:
             ax.set_yscale("log")
         if lim:
-            ax.set_ylim(*lim)
+            ax.set_ylim(*lim) if lim[1] is not None else ax.set_ylim(bottom=lim[0])
         ax.set_ylabel(ylabel)
         ax.spines[["top", "right"]].set_visible(False)
     for ax in axs[1]:
@@ -183,12 +185,15 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--summary", action="store_true")
     p.add_argument("--training-curves", metavar="CELL")
+    p.add_argument("--last-segment-only", action="store_true",
+                   help="use only the last event file (when the run was restarted from scratch, "
+                        "so the earlier file(s) are an abandoned partial run)")
     p.add_argument("--segment-starts-m", type=float, nargs="+", default=None,
                    help="start (millions of steps) of each TensorBoard event file, in file order")
     a = p.parse_args()
     if a.summary:
         summary()
     if a.training_curves:
-        training_curves(a.training_curves, a.segment_starts_m)
+        training_curves(a.training_curves, a.segment_starts_m, a.last_segment_only)
     if not (a.summary or a.training_curves):
         p.error("nothing to do: pass --summary and/or --training-curves CELL")
