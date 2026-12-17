@@ -242,3 +242,87 @@ def test_train_airl_stabilized_knobs_run_checkpoint_and_resume(tmp_path):
     assert count_after_resume > count_after_first_run, (
         f"normalization stats restarted on resume: {count_after_first_run} -> {count_after_resume}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Intervention runs: "branch*" variants (resume a copy of a default-run
+# checkpoint and change ONE thing) and the knobs they use
+# ---------------------------------------------------------------------------
+
+def test_branch_variants_change_only_the_intervention():
+    """Each branch variant must equal the default configuration except for the
+    branching itself and its single intervention -- otherwise a difference
+    between arms could not be attributed to the intervention."""
+    from experiments.phase0b_airl_training import DEFAULT_PARAMS, VARIANTS, output_name
+
+    base_keys = {"branch_from", "total_timesteps", "reseed_on_resume"}
+    interventions = {
+        "branch28_ctrl": set(),
+        "branch28_ent1e3": {"ent_coef", "override_ent_coef_on_resume"},
+        "branch28_std01": {"min_std"},
+        "branch60_std01": {"min_std"},
+    }
+    for name, extra in interventions.items():
+        v = VARIANTS[name]
+        changed = {k for k in v if v[k] != DEFAULT_PARAMS[k]}
+        assert changed == base_keys | extra, (name, changed)
+        assert v["branch_from"][0] == "default" and v["reseed_on_resume"] is True
+        assert v["total_timesteps"] > v["branch_from"][1]
+        assert output_name("easy", "easy", name) == f"easy_easy_{name}"
+    # the arms that share a branch point share everything else
+    a, b, c = (VARIANTS[k] for k in ("branch28_ctrl", "branch28_ent1e3", "branch28_std01"))
+    assert a["branch_from"] == b["branch_from"] == c["branch_from"]
+    assert a["total_timesteps"] == b["total_timesteps"] == c["total_timesteps"]
+    assert VARIANTS["branch28_ent1e3"]["ent_coef"] == 1e-3 and VARIANTS["branch28_std01"]["min_std"] == 0.1
+    # nothing leaked into the default variant
+    assert DEFAULT_PARAMS["branch_from"] is None and DEFAULT_PARAMS["min_std"] is None
+    assert DEFAULT_PARAMS["override_ent_coef_on_resume"] is False and DEFAULT_PARAMS["reseed_on_resume"] is False
+
+
+def test_branch_checkpoint_copies_once_and_never_overwrites(tmp_path):
+    from experiments.phase0b_airl_training import branch_checkpoint
+
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    for n in ("reward_net_ts5.pt", "gen_algo_ts5.zip", "state_ts5.json", "state_ts6.json"):
+        (src / n).write_text(n)
+    with pytest.raises(FileNotFoundError):
+        branch_checkpoint(str(src), str(dst), 7)            # source checkpoint missing
+    assert not dst.exists()
+    assert branch_checkpoint(str(src), str(dst), 5) is True
+    assert sorted(p.name for p in dst.iterdir()) == ["gen_algo_ts5.zip", "reward_net_ts5.pt", "state_ts5.json"]
+    (dst / "state_ts9.json").write_text("{}")               # the branch has since trained further
+    assert branch_checkpoint(str(src), str(dst), 5) is False  # an interrupted branch resumes itself
+    assert not (dst / "state_ts6.json").exists()
+
+
+def test_train_airl_resume_overrides_ent_coef_and_floors_std(tmp_path):
+    """On resume: ent_coef override replaces the checkpoint's value, min_std
+    lifts the policy's std (here above its current ~1.0) before and during
+    training, and the floor is in the saved checkpoint."""
+    import torch
+    from stable_baselines3 import PPO
+
+    rng = np.random.default_rng(0)
+    demonstrations, _stats = generate_nanogoal_demonstrations(
+        NANOGOAL_PATH, model_difficulty="easy", seed_mode="easy",
+        n_target_successes=5, rng=rng,
+    )
+    ckpt = str(tmp_path / "ckpt")
+    kwargs = dict(seed_mode="easy", demo_batch_size=8, checkpoint_dir=ckpt, checkpoint_every=2048)
+    _, g0 = train_airl(NANOGOAL_PATH, demonstrations, n_training_steps=4096, **kwargs)
+    assert g0.ent_coef == 0.0
+    assert float(g0.policy.log_std.exp().min()) < 2.0
+
+    # without the override, the checkpoint's ent_coef is kept (documented behaviour)
+    _, g1 = train_airl(NANOGOAL_PATH, demonstrations, n_training_steps=6144, ent_coef=0.5, **kwargs)
+    assert g1.ent_coef == 0.0
+
+    _, g2 = train_airl(
+        NANOGOAL_PATH, demonstrations, n_training_steps=8192, ent_coef=1e-3,
+        override_ent_coef_on_resume=True, min_std=2.0, reseed_on_resume=True, **kwargs,
+    )
+    assert g2.ent_coef == 1e-3
+    assert float(g2.policy.log_std.exp().min()) >= 2.0 - 1e-5, g2.policy.log_std.exp()
+    saved = PPO.load(f"{ckpt}/gen_algo_ts8192", device="cpu")
+    assert float(saved.policy.log_std.exp().min()) >= 2.0 - 1e-5

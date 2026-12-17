@@ -76,6 +76,35 @@ informative, while the policy has become too narrow to explore its way out.
 We did **not** run the ablations that would prove this chain of causes; it is
 the working hypothesis that motivated the next experiment.
 
+### Why the training success (≈ 0.38) is about twice the held-out success
+
+During the last 5M steps the generator's own rollouts succeed ≈ 38 % of the
+time, while the same final model scores 0.18–0.27 with the evaluation scripts.
+Two differences exist between the measurements, and the final model was
+evaluated on 200 seeds for each combination
+(`experiments/eval_seed_distribution_gap.py`):
+
+| | Seeds from the training pool (`easy`) | Arbitrary seeds (the evaluation scripts' draw) |
+|---|---|---|
+| Expert | 0.99 (0.96–1.00) | 0.70 (0.63–0.75) |
+| Recovered policy, deterministic (mean action) | 0.39 (0.33–0.46) | 0.26 (0.20–0.32) |
+| Recovered policy, stochastic (sampled actions) | 0.42 (0.35–0.49) | 0.25 (0.19–0.31) |
+
+* **Stochastic vs deterministic does not matter** (0.42 vs 0.39 and 0.25 vs
+  0.26, well inside the intervals): the policy's std is ≈ 0.03.
+* **The seed distribution does.** Training draws every episode's seed from the
+  held-out `easy` pool (`SeedModeEnv`); the evaluation scripts draw integers
+  at random, which includes layouts outside that pool, where even the expert
+  succeeds only 70 % of the time (0.83 and 0.73 on the 30- and 60-seed
+  evaluations: the spread between seed sets is sampling noise). The 0.38 of
+  the training log is the pool figure, not a different action rule.
+* **Relative to the expert the policy is at the same place on both
+  distributions** (0.39 / 0.99 ≈ 0.39 and 0.26 / 0.70 ≈ 0.37): the gap is not
+  an artefact of one seed set. All methods (GCL included) are evaluated on the
+  same arbitrary seeds, so comparisons between them stand; absolute success
+  rates in this documentation are on that distribution, and a second column on
+  pool seeds would match each cell's `seed_mode`.
+
 ## 2. The stabilized run (30M steps): four changes at once
 
 Four changes aimed at the saturated regime were applied **together**

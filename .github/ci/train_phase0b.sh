@@ -88,6 +88,16 @@ FRESH_AIRL_EASY_EASY_STABILIZED=false
 # three changes. Own checkpoints/models/logs again.
 TRAIN_AIRL_EASY_EASY_STABILIZED_NOENT=false
 FRESH_AIRL_EASY_EASY_STABILIZED_NOENT=false
+# Intervention runs resumed from a copy of a default-run checkpoint (see BRANCH_VARIANTS in
+# experiments/phase0b_airl_training.py): own checkpoints/models/logs, never touch the default's.
+TRAIN_AIRL_EASY_EASY_BRANCH28_CTRL=false
+FRESH_AIRL_EASY_EASY_BRANCH28_CTRL=false
+TRAIN_AIRL_EASY_EASY_BRANCH28_ENT1E3=false
+FRESH_AIRL_EASY_EASY_BRANCH28_ENT1E3=false
+TRAIN_AIRL_EASY_EASY_BRANCH28_STD01=false
+FRESH_AIRL_EASY_EASY_BRANCH28_STD01=false
+TRAIN_AIRL_EASY_EASY_BRANCH60_STD01=false
+FRESH_AIRL_EASY_EASY_BRANCH60_STD01=false
 
 while IFS='=' read -r key value || [ -n "$key" ]; do
   [ -z "$key" ] && continue
@@ -112,6 +122,14 @@ while IFS='=' read -r key value || [ -n "$key" ]; do
     fresh_airl_easy_easy_stabilized) FRESH_AIRL_EASY_EASY_STABILIZED="$value" ;;
     train_airl_easy_easy_stabilized_noent) TRAIN_AIRL_EASY_EASY_STABILIZED_NOENT="$value" ;;
     fresh_airl_easy_easy_stabilized_noent) FRESH_AIRL_EASY_EASY_STABILIZED_NOENT="$value" ;;
+    train_airl_easy_easy_branch28_ctrl) TRAIN_AIRL_EASY_EASY_BRANCH28_CTRL="$value" ;;
+    fresh_airl_easy_easy_branch28_ctrl) FRESH_AIRL_EASY_EASY_BRANCH28_CTRL="$value" ;;
+    train_airl_easy_easy_branch28_ent1e3) TRAIN_AIRL_EASY_EASY_BRANCH28_ENT1E3="$value" ;;
+    fresh_airl_easy_easy_branch28_ent1e3) FRESH_AIRL_EASY_EASY_BRANCH28_ENT1E3="$value" ;;
+    train_airl_easy_easy_branch28_std01) TRAIN_AIRL_EASY_EASY_BRANCH28_STD01="$value" ;;
+    fresh_airl_easy_easy_branch28_std01) FRESH_AIRL_EASY_EASY_BRANCH28_STD01="$value" ;;
+    train_airl_easy_easy_branch60_std01) TRAIN_AIRL_EASY_EASY_BRANCH60_STD01="$value" ;;
+    fresh_airl_easy_easy_branch60_std01) FRESH_AIRL_EASY_EASY_BRANCH60_STD01="$value" ;;
   esac
 done < "$FLAG_FILE"
 
@@ -121,6 +139,7 @@ log "Phase 0b training started. Run ID: $RUN_ID"
 log "GCL flags:  easy/easy=$TRAIN_GCL_EASY_EASY  easy/easy_medium=$TRAIN_GCL_EASY_EASY_MEDIUM  medium/easy=$TRAIN_GCL_MEDIUM_EASY  medium/easy_medium=$TRAIN_GCL_MEDIUM_EASY_MEDIUM"
 log "AIRL flags: easy/easy=$TRAIN_AIRL_EASY_EASY  easy/easy_medium=$TRAIN_AIRL_EASY_EASY_MEDIUM  medium/easy=$TRAIN_AIRL_MEDIUM_EASY  medium/easy_medium=$TRAIN_AIRL_MEDIUM_EASY_MEDIUM"
 log "AIRL stabilized flags: easy/easy=$TRAIN_AIRL_EASY_EASY_STABILIZED  easy/easy noent=$TRAIN_AIRL_EASY_EASY_STABILIZED_NOENT"
+log "AIRL branch flags: branch28_ctrl=$TRAIN_AIRL_EASY_EASY_BRANCH28_CTRL  branch28_ent1e3=$TRAIN_AIRL_EASY_EASY_BRANCH28_ENT1E3  branch28_std01=$TRAIN_AIRL_EASY_EASY_BRANCH28_STD01  branch60_std01=$TRAIN_AIRL_EASY_EASY_BRANCH60_STD01"
 log "n_envs=$N_ENVS"
 
 send_email "🚀 Swim-IRL Phase 0b training started ($SHA)" \
@@ -248,6 +267,10 @@ mkdir -p "$WORK_DIR/logs"
 [ "$TRAIN_AIRL_MEDIUM_EASY_MEDIUM" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl medium easy_medium "$FRESH_AIRL_MEDIUM_EASY_MEDIUM"
 [ "$TRAIN_AIRL_EASY_EASY_STABILIZED" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_STABILIZED" stabilized
 [ "$TRAIN_AIRL_EASY_EASY_STABILIZED_NOENT" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_STABILIZED_NOENT" stabilized_noent
+[ "$TRAIN_AIRL_EASY_EASY_BRANCH28_CTRL" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_BRANCH28_CTRL" branch28_ctrl
+[ "$TRAIN_AIRL_EASY_EASY_BRANCH28_ENT1E3" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_BRANCH28_ENT1E3" branch28_ent1e3
+[ "$TRAIN_AIRL_EASY_EASY_BRANCH28_STD01" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_BRANCH28_STD01" branch28_std01
+[ "$TRAIN_AIRL_EASY_EASY_BRANCH60_STD01" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_BRANCH60_STD01" branch60_std01
 
 # ── Reset flag file ───────────────────────────────────────────────────────────
 log "Resetting train_phase0b.flag..."
@@ -273,6 +296,14 @@ log "Resetting train_phase0b.flag..."
   echo "fresh_airl_easy_easy_stabilized=false"
   echo "train_airl_easy_easy_stabilized_noent=false"
   echo "fresh_airl_easy_easy_stabilized_noent=false"
+  echo "train_airl_easy_easy_branch28_ctrl=false"
+  echo "fresh_airl_easy_easy_branch28_ctrl=false"
+  echo "train_airl_easy_easy_branch28_ent1e3=false"
+  echo "fresh_airl_easy_easy_branch28_ent1e3=false"
+  echo "train_airl_easy_easy_branch28_std01=false"
+  echo "fresh_airl_easy_easy_branch28_std01=false"
+  echo "train_airl_easy_easy_branch60_std01=false"
+  echo "fresh_airl_easy_easy_branch60_std01=false"
 } > "$FLAG_FILE"
 
 # ── Commit & push ─────────────────────────────────────────────────────────────
@@ -311,6 +342,26 @@ if [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_stabilized_noent.DONE" ]; then
   BODY+="✅ airl easy_easy_stabilized_noent complete"$'\n'
 elif [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_stabilized_noent.FAILED" ]; then
   BODY+="❌ airl easy_easy_stabilized_noent FAILED"$'\n'
+fi
+if [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch28_ctrl.DONE" ]; then
+  BODY+="✅ airl easy_easy_branch28_ctrl complete"$'\n'
+elif [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch28_ctrl.FAILED" ]; then
+  BODY+="❌ airl easy_easy_branch28_ctrl FAILED"$'\n'
+fi
+if [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch28_ent1e3.DONE" ]; then
+  BODY+="✅ airl easy_easy_branch28_ent1e3 complete"$'\n'
+elif [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch28_ent1e3.FAILED" ]; then
+  BODY+="❌ airl easy_easy_branch28_ent1e3 FAILED"$'\n'
+fi
+if [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch28_std01.DONE" ]; then
+  BODY+="✅ airl easy_easy_branch28_std01 complete"$'\n'
+elif [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch28_std01.FAILED" ]; then
+  BODY+="❌ airl easy_easy_branch28_std01 FAILED"$'\n'
+fi
+if [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch60_std01.DONE" ]; then
+  BODY+="✅ airl easy_easy_branch60_std01 complete"$'\n'
+elif [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch60_std01.FAILED" ]; then
+  BODY+="❌ airl easy_easy_branch60_std01 FAILED"$'\n'
 fi
 BODY+=$'\n'
 BODY+='- [ ] Review TensorBoard logs'$'\n'

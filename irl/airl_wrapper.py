@@ -37,6 +37,7 @@ within ONE process, so a SubprocVecEnv passed as `venv` works with
 ordinary SB3 semantics, no extra plumbing required on our side.
 '''
 import json
+import math
 import os
 
 import numpy as np
@@ -187,6 +188,9 @@ def train_airl(
     normalize_reward: bool = False,
     disc_lr: float | None = None,
     n_disc_updates_per_round: int = 2,
+    min_std: float | None = None,
+    override_ent_coef_on_resume: bool = False,
+    reseed_on_resume: bool = False,
 ) -> tuple[RewardNet, PPO]:
     """Wires our environment/demonstrations into imitation's AIRL
     trainer. The policy (gen_algo) starts from scratch, same reasoning as
@@ -245,7 +249,27 @@ def train_airl(
     is), so downstream evaluation code is unchanged; the running
     normalization statistics are saved separately as reward_norm_ts*.pt
     and restored on resume. ent_coef is baked into the saved PPO: resuming
-    a checkpoint keeps ITS ent_coef, whatever is passed here.
+    a checkpoint keeps ITS ent_coef, whatever is passed here -- unless
+    override_ent_coef_on_resume=True (see below).
+
+    INTERVENTION KNOBS (all off by default; used by the "branch*" variants of
+    experiments/phase0b_airl_training.py, which resume a copy of one of the
+    default run's checkpoints and change ONE thing, to test whether the
+    saturated low-std regime is what limits the policy):
+      - min_std: after every round (one generator update + the discriminator
+        updates) the policy's per-dimension std is projected back to at least
+        min_std (log_std clamped from below), and once before the first round,
+        so a resumed policy whose std had collapsed to ~0.03 is lifted
+        immediately. Directly manipulates the quantity under test, unlike
+        ent_coef, which only pushes on it.
+      - override_ent_coef_on_resume: on resume, replace the loaded PPO's
+        ent_coef by ent_coef (read by PPO.train at every update).
+      - reseed_on_resume: call gen_algo.set_random_seed(seed) after loading, so
+        a branch is reproducible and every arm sharing a seed sees the same
+        random stream (PPO.load does not restore RNG state).
+    The discriminator's Adam state is not checkpointed (only the reward net
+    is), so every resume restarts it -- the same for every arm, so keep a
+    control arm that changes nothing else.
 
     Returns (reward_net, gen_algo) -- reward_net.predict(...) gives the
     recovered state-only reward; gen_algo is the trained policy, usable
@@ -293,6 +317,11 @@ def train_airl(
                 print(f"[checkpoint] WARNING: {norm_path} not found -- reward normalization "
                       f"statistics restart from scratch (checkpoint written without normalize_reward?)")
         gen_algo = PPO.load(os.path.join(checkpoint_dir, f"gen_algo_{suffix}"), env=venv, device="cpu")
+        if override_ent_coef_on_resume:
+            print(f"[checkpoint] ent_coef: {gen_algo.ent_coef} (checkpoint) -> {ent_coef} (override)")
+            gen_algo.ent_coef = ent_coef
+        if reseed_on_resume:
+            gen_algo.set_random_seed(seed)
         timesteps_done = latest_checkpoint_timesteps
         print(f"[checkpoint] resuming from {timesteps_done}/{n_training_steps} timesteps")
     else:
@@ -330,9 +359,16 @@ def train_airl(
         disc_opt_kwargs={"lr": disc_lr} if disc_lr is not None else None,
     )
 
+    def _apply_std_floor(_round=None) -> None:
+        if min_std is None:
+            return
+        with torch.no_grad():
+            gen_algo.policy.log_std.clamp_(min=math.log(min_std))
+
+    _apply_std_floor()  # lifts a resumed, collapsed policy before its first rollout
     while timesteps_done < n_training_steps:
         chunk = min(checkpoint_every, n_training_steps - timesteps_done)
-        airl_trainer.train(total_timesteps=chunk)
+        airl_trainer.train(total_timesteps=chunk, callback=_apply_std_floor if min_std is not None else None)
         timesteps_done += chunk
         print(f"[train_airl] {timesteps_done}/{n_training_steps} timesteps")
 

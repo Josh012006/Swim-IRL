@@ -1,0 +1,75 @@
+{
+  "cell": "easy_easy",
+  "seed_mode": "easy",
+  "n_seeds": 200,
+  "seed": 0,
+  "results": {
+    "expert|random|deterministic": {
+      "n": 200,
+      "successes": 139,
+      "success_rate": 0.695,
+      "wilson95": [
+        0.6280132012185453,
+        0.7546368564733095
+      ],
+      "mean_return": 47.68007826194633,
+      "mean_ep_len": 398.595
+    },
+    "recovered|random|deterministic": {
+      "n": 200,
+      "successes": 51,
+      "success_rate": 0.255,
+      "wilson95": [
+        0.19960402982802747,
+        0.3196305130719498
+      ],
+      "mean_return": -51.54456751184305,
+      "mean_ep_len": 590.27
+    },
+    "recovered|random|stochastic": {
+      "n": 200,
+      "successes": 49,
+      "success_rate": 0.245,
+      "wilson95": [
+        0.19056777914685893,
+        0.3090436838714848
+      ],
+      "mean_return": -49.99680122541264,
+      "mean_ep_len": 594.115
+    },
+    "expert|train_pool|deterministic": {
+      "n": 200,
+      "successes": 198,
+      "success_rate": 0.99,
+      "wilson95": [
+        0.9642775148038205,
+        0.9972533993962251
+      ],
+      "mean_return": 100.67745167813497,
+      "mean_ep_len": 189.1
+    },
+    "recovered|train_pool|deterministic": {
+      "n": 200,
+      "successes": 78,
+      "success_rate": 0.39,
+      "wilson95": [
+        0.325082297194914,
+        0.45906382410711677
+      ],
+      "mean_return": -10.232545836719218,
+      "mean_ep_len": 499.825
+    },
+    "recovered|train_pool|stochastic": {
+      "n": 200,
+      "successes": 84,
+      "success_rate": 0.42,
+      "wilson95": [
+        0.3537348235017175,
+        0.48928053744521394
+      ],
+      "mean_return": -2.8748685438837858,
+      "mean_ep_len": 480.785
+    }
+  },
+  "seconds": 501.1691162586212
+}

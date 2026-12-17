@@ -19,6 +19,10 @@ Usage (stabilized variants, see STABILIZED_PARAMS / STABILIZED_NOENT_PARAMS belo
     python -m experiments.phase0b_airl_training --seed 0 --cell easy_easy --n-envs 2 --variant stabilized
     python -m experiments.phase0b_airl_training --seed 0 --cell easy_easy --n-envs 2 --variant stabilized_noent
 
+Usage (intervention runs resumed from a copy of a default-run checkpoint, see BRANCH_VARIANTS;
+needs the default run's checkpoints, i.e. the training machine):
+    python -m experiments.phase0b_airl_training --seed 0 --cell easy_easy --n-envs 2 --variant branch28_std01
+
 VARIANTS: "default" is the original configuration (nothing changes for
 existing cells, checkpoints or models). "stabilized" turns on the
 stabilization knobs of irl.airl_wrapper.train_airl together; its outputs
@@ -56,6 +60,12 @@ DEFAULT_PARAMS = dict(
     n_disc_updates_per_round=2,  # imitation's default
     demo_batch_size=64,
     total_timesteps=None,        # None -> BUDGET[seed_mode]["total_timesteps"]
+    # Intervention knobs, off for every variant that is not a "branch*" one
+    # (see BRANCH_VARIANTS below):
+    branch_from=None,            # (source variant, timesteps): copy that checkpoint first
+    min_std=None,
+    override_ent_coef_on_resume=False,
+    reseed_on_resume=False,
 )
 
 # Preset for the follow-up run to the easy_easy diagnosis (checkpoint scans
@@ -96,11 +106,67 @@ STABILIZED_PARAMS = dict(
 # demo batch) bring on their own.
 STABILIZED_NOENT_PARAMS = {**STABILIZED_PARAMS, "ent_coef": 0.0}
 
+# INTERVENTION RUNS ("branch*"): resume a COPY of one checkpoint of the default
+# 180M-step run and change a single thing, to test the hypothesis that the
+# default run's plateau (success ~0.1-0.2 from ~36M steps) comes from its
+# collapsed policy std (~0.03) and saturated discriminator (~0.96), because
+# the one run that improved steadily (stabilized_noent) did so while its std
+# rose again from ~0.03 to ~0.1. Everything else is the default configuration
+# (library defaults, no reward rescaling) so the only difference with the
+# original continuation is the intervention. total_timesteps is the ABSOLUTE
+# final step count (the branch point is where counting resumes).
+#   branch28_*  from 28M, to 40M: the default's success was 0.30 at 28M and
+#               fell to 0.10 by 36-40M in its fine scan (60 seeds), so a
+#               change that prevents that decline shows within 12M steps.
+#               _ctrl changes nothing else (same random seed as the other
+#               arms): it measures how reproducible that decline is from the
+#               same starting point, without which a single treated arm
+#               cannot be read (run-to-run spread is large, see
+#               docs/airl_easy_easy.md).
+#   branch60_*  from 60M, to 70M: starts inside the plateau (std 0.03,
+#               success ~0.13) and asks whether lifting the std out of it
+#               raises success (baseline: the default's own scans, flat at
+#               0.07-0.2 from 40M to 180M).
+# min_std=0.1 is where stabilized_noent was improving (0.05-0.13); it is one
+# value, not a dose-response. ent_coef=1e-3 is the weak version of the knob
+# that exploded at 1e-2 (stabilized); watch policy std in TensorBoard.
+_BRANCH = dict(reseed_on_resume=True)
+BRANCH_VARIANTS = {
+    "branch28_ctrl":   {**DEFAULT_PARAMS, **_BRANCH, "branch_from": ("default", 28_000_000), "total_timesteps": 40_000_000},
+    "branch28_ent1e3": {**DEFAULT_PARAMS, **_BRANCH, "branch_from": ("default", 28_000_000), "total_timesteps": 40_000_000,
+                        "ent_coef": 1e-3, "override_ent_coef_on_resume": True},
+    "branch28_std01":  {**DEFAULT_PARAMS, **_BRANCH, "branch_from": ("default", 28_000_000), "total_timesteps": 40_000_000,
+                        "min_std": 0.1},
+    "branch60_std01":  {**DEFAULT_PARAMS, **_BRANCH, "branch_from": ("default", 60_000_000), "total_timesteps": 70_000_000,
+                        "min_std": 0.1},
+}
+
 VARIANTS = {
     "default": DEFAULT_PARAMS,
     "stabilized": STABILIZED_PARAMS,
     "stabilized_noent": STABILIZED_NOENT_PARAMS,
+    **BRANCH_VARIANTS,
 }
+
+
+def branch_checkpoint(src_dir: str, dst_dir: str, timesteps: int) -> bool:
+    """Copies ONE checkpoint (reward net, generator, state file) from src_dir
+    into dst_dir so that train_airl's auto-resume picks it up. Does nothing
+    (returns False) if dst_dir already holds a checkpoint -- an interrupted
+    branch run must continue from its own latest checkpoint, never be reset
+    to the branch point. Raises FileNotFoundError if the source is missing
+    (checkpoints are gitignored and exist only on the training machine)."""
+    from irl.airl_wrapper import _find_latest_checkpoint_timesteps
+    if _find_latest_checkpoint_timesteps(dst_dir) is not None:
+        return False
+    names = [f"reward_net_ts{timesteps}.pt", f"gen_algo_ts{timesteps}.zip", f"state_ts{timesteps}.json"]
+    missing = [n for n in names if not os.path.exists(os.path.join(src_dir, n))]
+    if missing:
+        raise FileNotFoundError(f"cannot branch from {src_dir} at {timesteps}: missing {missing}")
+    os.makedirs(dst_dir, exist_ok=True)
+    for n in names:
+        shutil.copy2(os.path.join(src_dir, n), os.path.join(dst_dir, n))
+    return True
 
 
 def output_name(model_difficulty: str, seed_mode: str, variant: str) -> str:
@@ -149,6 +215,13 @@ def run_cell(
         shutil.rmtree(checkpoint_dir)
         print(f"--fresh: cleared {checkpoint_dir} before starting")
 
+    if airl_params["branch_from"] is not None and not quick:
+        src_variant, branch_ts = airl_params["branch_from"]
+        src_dir = f"experiments/results/checkpoints/airl_{output_name(model_difficulty, seed_mode, src_variant)}"
+        copied = branch_checkpoint(src_dir, checkpoint_dir, branch_ts)
+        print(f"[branch] {'copied' if copied else 'kept existing checkpoints in'} {checkpoint_dir} "
+              f"(source {src_dir} @ {branch_ts})")
+
     reward_net, recovered_policy = train_airl(
         NANOGOAL_PATH, demonstrations, seed_mode,
         n_training_steps=total_timesteps,
@@ -163,6 +236,9 @@ def run_cell(
         normalize_reward=airl_params["normalize_reward"],
         disc_lr=airl_params["disc_lr"],
         n_disc_updates_per_round=airl_params["n_disc_updates_per_round"],
+        min_std=airl_params["min_std"],
+        override_ent_coef_on_resume=airl_params["override_ent_coef_on_resume"],
+        reseed_on_resume=airl_params["reseed_on_resume"],
     )
 
     # Final artifacts -- same models/ convention as
