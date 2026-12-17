@@ -167,13 +167,56 @@ What was measured:
   towards the goal and avoids obstacles, but then circles or jitters in a small
   region and runs to the 802-step timeout (GIF above; the seed-1937 episode
   ends jittering beside an obstacle). Its mean true return on 60 seeds is
-  −5.1, the best of the three AIRL runs (default −38.6, stabilized −78.9),
-  with a lower success rate than the default's (0.13 vs 0.18): it is
-  "safe but not decisive" rather than random.
+  −5.1, against −38.6 for the default run's *final* model and −78.9 for the
+  stabilized one — but the default's final model is a late, degraded
+  checkpoint; compared at matched steps (below) the two runs are close on
+  return and the default is ahead on success.
 * **It was still improving at the end.** Training-time success by 5M-step
   block: 0.08, 0.05, 0.10, 0.10, 0.13, 0.19; mean true return ≈ −10 over the
   last 4M steps. Whether more steps would continue the trend is unknown (the
   180M default run did not improve with budget, but it is a different regime).
+
+### Same metric, same steps: the `noent` checkpoint scan
+
+The comparisons above set `noent`'s training curves against the default run's
+scans, which are not the same kind of measurement. To compare like with like,
+every 1M-step checkpoint of `noent` was scanned with the script used for the
+default run (`experiments/scan_airl_checkpoints.py`: deterministic rollouts on
+held-out seeds, same metrics; 60 seeds, whose first 30 are the coarse-scan seeds).
+
+![Default vs no-entropy-bonus checkpoints, 0–40M steps](figures/airl_default_vs_noent_checkpoint_scan.png)
+
+*Open diamonds: the default run's fine scan (60 seeds, every 2M from 20M);
+filled circles: its coarse scan (30 seeds). Bands in (a): 95 % Wilson intervals.
+The default's coarse scan continues to 180M (see the figure under section 1).
+Per-checkpoint data:
+[`noent` CSV](../experiments/results/phase0b_airl_easy_easy_stabilized_noent_checkpoint_scan.csv).*
+
+* **At matched steps the default is ahead on success.** 10M: 0.33 (30 seeds)
+  vs 0.05; 20M: 0.37 (60 seeds) vs 0.10; 30M, both on 60 seeds: 0.35
+  (95 % interval 0.24–0.48) vs 0.13 (0.07–0.24). Over the six checkpoints the two
+  scans share (20, 22, …, 30M; 60 seeds each) the mean success is 0.27 vs 0.12.
+  The default then falls to 0.1–0.17 from ~32M.
+* **On mean return the two are close at 60 seeds** (−9 vs −20 over the same six
+  checkpoints). The default's high returns at 20M and 29M (+27, +30) come from
+  the 30-seed coarse scan and are not reproduced by the 60-seed re-scan at the
+  same checkpoints (+13, −18), so they are partly noise.
+* **`noent` improves steadily, slowly.** Mean success 0.03 over its first ten
+  checkpoints (1–10M) and 0.12 over the last ten (21–30M); mean return −58
+  → −18; peak 0.22 at 26M, 0.13 at 30M. This is the trend visible in the
+  training curves, now confirmed on held-out seeds with deterministic
+  rollouts. The default instead rises faster (≈0.33 by 10M) and then declines.
+* **`noent` passes through an extreme saturation, then leaves it.** At 5–6M
+  the discriminator reaches 0.995 accuracy while the AUC of `f` alone drops to
+  0.22–0.24, *below* chance (the reward ranks recovered transitions above the
+  expert's: the discriminator wins entirely through the `−log π` term). From
+  ~16M the policy's std rises again (0.03 → 0.13 at 26–27M), the discriminator
+  accuracy relaxes (0.97 → 0.89) and success and return rise. Across its 30
+  checkpoints, return correlates with std (Spearman ρ = 0.59), with the expert's
+  median |z| (ρ = −0.54) and with discriminator accuracy (ρ = −0.45), but not
+  with the AUC of `f` (ρ = 0.13). Checkpoints of one run are autocorrelated, so
+  these are descriptive, not tests. In the default run's 20 coarse checkpoints
+  none of these correlates with return (all |ρ| ≤ 0.07).
 
 **Restart note.** The first process of this run (13.4M steps) was abandoned and
 the service restarted from scratch (the last event file starts again at
@@ -192,9 +235,13 @@ its logs remain in the event files.
    but the effect is two orders of magnitude and the first 3M steps of the
    stabilized run (discriminator at chance) already showed the drift.
 2. **Rescaling + slowed discriminator + larger batch did not, by themselves,
-   give a clear gain on behaviour.** The noent success (3/30, Wilson 95 %
-   interval 0.04–0.26) overlaps the default's (8/30, 0.14–0.44), and the
-   discriminator still saturates between 5M and 20M steps.
+   speed up learning; at matched steps `noent` is behind the default.** On the
+   same scan metric, `noent` has 0.13 success at 30M against 0.35 for the
+   default's checkpoint (intervals 0.07–0.24 and 0.24–0.48, which touch), and
+   0.12 vs 0.27 averaged over six shared checkpoints. The discriminator
+   saturates earlier and harder (0.995 at 5M). The default's *final* model
+   (0.27) and `noent`'s final model (0.10–0.13) are not the right pair to
+   compare: the default had degraded by 180M.
 3. **The good reward of the stabilized run came with the saturated, very
    noisy policy, not with the other three changes.** The same three changes
    without the entropy bonus gave a *worse* reward than the default (AUC 0.66
@@ -207,6 +254,11 @@ its logs remain in the event files.
    attributed to the configuration with one run each.
 
 *Hypotheses, not tested:*
+
+* that the default run's plateau near 0.2 reflects staying in the saturated
+  regime (std ≈ 0.03, discriminator ≈ 0.96) from ~65M onward, whereas
+  `noent` improves once its std rises again and its discriminator relaxes —
+  within-run correlations only; a small `ent_coef`, or a std floor, would test it;
 
 * that the stabilized run's high AUC reflects the generator's broad, noisy
   samples acting as rich negatives for the discriminator (so `f` is forced to

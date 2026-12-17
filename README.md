@@ -333,11 +333,14 @@ configuration **without the entropy bonus** keeps the policy's std bounded
 (≈ 0.03–0.13) — which supports the entropy bonus as the cause of that
 saturation — but the discriminator saturates again, the reward is *not* as
 good (AUC of `f` 0.66; correlations −0.15 / +0.25), and success is 0.10
-(3/30; 95 % interval 0.04–0.26, overlapping the default run's 0.27): the agent
-crosses the map towards the goal, avoids obstacles, then circles near the goal
-until timeout. Two runs of this last configuration (one abandoned at 13M
-steps) already differ visibly, so with one run per arm, differences of ~0.1
-in success are inside the run-to-run spread.
+(3/30; 0.13 on 60 seeds): the agent crosses the map towards the goal, avoids
+obstacles, then circles near the goal until timeout. Scanning its checkpoints
+with the same protocol as the default run shows a slow, steady improvement
+(success 0.03 → 0.12, first vs last ten checkpoints), but at matched steps the
+default run is ahead (0.35 vs 0.13 at 30M, 60 seeds each) before it degrades
+after ~32M. Two runs of this last configuration (one abandoned at 13M
+steps) already differ visibly, so with one run per arm, small differences are
+inside the run-to-run spread.
 
 ![Success rate and reward-vs-policy diagnostics, GCL and AIRL variants](docs/figures/airl_easy_easy_summary.png)
 

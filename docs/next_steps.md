@@ -11,7 +11,10 @@ configuration with `ent_coef = 0`. Result and reading in
 [`airl_easy_easy.md`](airl_easy_easy.md#3-the-same-configuration-without-the-entropy-bonus-stabilized_noent):
 the entropy bonus explains the policy saturation, but the three other changes
 alone did not improve behaviour (success 0.10) and did not reproduce the
-stabilized run's better reward.
+stabilized run's better reward. A checkpoint scan of the run (same protocol as
+the default run's) shows a slow, steady improvement but, at matched steps, the
+default is ahead (0.35 vs 0.13 at 30M). The default AIRL configuration is the
+one retained for now.
 
 ## Short term — understanding AIRL on `easy_easy`
 
@@ -24,7 +27,15 @@ stabilized run's better reward.
    reward good?". It is cheap (a standard PPO run, no discriminator) and
    directly relevant: the stabilized reward separates expert from non-expert
    transitions (AUC 0.91) while its own generator fails.
-2. **Several training seeds first, then ablations.** One run per arm is
+2. **Keep the default configuration and probe its plateau.** Its success
+   sits near 0.2 from ~40M with std ≈ 0.03 and a saturated discriminator,
+   while `noent` improved as its std rose again. Test whether a small entropy
+   coefficient (e.g. 1e-3) or a std floor keeps the default in a productive
+   regime; compare with the same checkpoint-scan protocol (30 and 60 seeds).
+   Also evaluate the final default model with stochastic vs deterministic
+   rollouts: its training success (≈0.38 over the last 5M steps) is about twice
+   its held-out success, which is unexplained.
+3. **Several training seeds first, then ablations.** One run per arm is
    inside the run-to-run spread (two runs of the same configuration already
    differ). Repeat the default and `stabilized_noent` configurations over
    several seeds before reading further single-run ablations (a small
@@ -32,16 +43,16 @@ stabilized run's better reward.
    discriminator, larger demo batch). Use the existing `--ent-coef --disc-lr
    --n-disc-updates --demo-batch-size --normalize-reward` overrides of
    `experiments/phase0b_airl_training.py`.
-3. **Keep the policy inside the action box.** A squashed (tanh) Gaussian or a bounded `log_std` removes the regime where
+4. **Keep the policy inside the action box.** A squashed (tanh) Gaussian or a bounded `log_std` removes the regime where
    clipping flattens the reward gradient. This changes the policy class
    relative to GCL's, so it must be documented as such.
-4. **Several training seeds** for the retained configurations, to measure the
+5. **Several training seeds** for the retained configurations, to measure the
    seed-to-seed spread against which differences must be judged.
-5. **Understand the restart.** The noent run restarted from scratch once
+6. **Understand the restart.** The noent run restarted from scratch once
    (a first 13.4M-step process was abandoned); check the training VM's service
    log to see whether a fresh-start flag can wipe progress on a restart, since
    the earlier stabilized run resumed from its checkpoints.
-6. **Check the variable-horizon shortcut**: does the discriminator use episode
+7. **Check the variable-horizon shortcut**: does the discriminator use episode
    length ("short = expert")? A discriminator evaluated on length-matched
    segments would tell.
 
