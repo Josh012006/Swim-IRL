@@ -16,7 +16,58 @@ the default run's) shows a slow, steady improvement but, at matched steps, the
 default is ahead (0.35 vs 0.13 at 30M). The default AIRL configuration is the
 one retained for now.
 
-## Prepared, not yet launched — testing the plateau hypothesis (H1)
+## Testing the plateau hypothesis (H1) — first results, next launch
+
+### Results of the two `branch28` arms (launched 2026-12-17, finished 2026-12-18)
+
+![branch28 ctrl vs std01](figures/airl_branch28_training_curves.png)
+
+*Training-log curves, 100-iteration rolling means (0.4M steps), generator's own
+stochastic rollouts on seeds from the training pool; not the held-out protocol.
+`std01` is stitched across an interruption at ≈ 32M (resume worked).*
+
+| Arm (28M → 40M) | std | training success 28–32M | 34–40M | last 1M | held-out success at 40M (60 seeds, deterministic) | AUC of `f` | disc. acc. |
+|---|---|---|---|---|---|---|---|
+| `branch28_ctrl` (no change) | 0.066–0.099 | 0.62 | 0.74 | 0.75 | **0.333** | 0.75 | 0.93 |
+| `branch28_std01` (floor 0.1) | 0.098–0.112 | 0.76 | 0.45 | 0.22 | **0.050** | 0.63 | 0.91 |
+| default run, same step (fine scan) | 0.059 | — | — | — | 0.083 (36M 0.10, 38M 0.10) | 0.66 | 0.92 |
+
+Reading, restricted to what these two runs show (one seed each):
+* **The control did not reproduce the decline.** It resumed from the same
+  28M checkpoint with the same hyper-parameters, its std fell to default-like
+  values (0.07), and its success kept rising (training 0.53 → 0.75; held-out
+  0.33 at 40M vs 0.08 for the original run). Under the rule fixed beforehand,
+  the test has no room: the decline of the default run was **not reproducible**
+  from its own 28M checkpoint, so `branch28_*` is **inconclusive for H1**. A
+  collapsed std (0.07) and a saturated discriminator (0.93) are therefore not
+  sufficient to produce the plateau within these 12M steps.
+* **The std floor did not help; it ended worse than the control.** It kept the
+  discriminator less saturated (0.88 vs 0.94 over 28–34M) and success was high
+  (0.75–0.78) until ≈ 36M, then dropped to 0.24 within 4M steps (episodes
+  ≈ 365 → ≈ 620 steps, return +61 → −12) while its std stayed at the floor. That
+  is a collapse of its own, with the std unchanged, so it is a counter-example
+  to "std too small ⇒ failure" for this arm, not a confirmation of the reverse.
+  Whether it is an instability of resumed AIRL training generally or an effect
+  of the floor cannot be told from one seed per arm.
+* The pre-specified rule uses the 34/36/38/40M checkpoints; only the 40M
+  endpoint is available from the repo (checkpoints stay on the runner). The
+  scan command is in the launch section below.
+* Side note: `branch28_ctrl`'s `progress.csv` is empty. A service restart
+  (≈ 06:33 UTC on 18 Dec) re-entered the already finished control arm, which
+  opened a logger and wrote an empty file; the TensorBoard event files are
+  intact and `experiments/export_branch_timeline.py` rebuilds the per-arm
+  timelines from them (`*_training_timeline.csv`).
+
+### Decision for the remaining arms
+
+* `branch28_ent1e3` is **held**: it starts from the same 28M checkpoint,
+  where the control shows nothing to prevent.
+* `branch60_std01` is **launched**: its reference is the default run's own
+  plateau (62–70M checkpoints), not the control, so the rule above applies as
+  written (supported if ≥ 0.25 held-out, not supported if ≤ 0.15). Caveat from
+  the `branch28` result: this reference is itself a single run.
+
+### Design (as prepared)
 
 **Hypothesis H1.** The default run's plateau (success 0.1–0.2 from ~36M steps)
 is caused by its collapsed policy std (≈ 0.03) and saturated discriminator
@@ -60,7 +111,7 @@ own scan gives 0.167, 0.167, 0.10, 0.083 there):
   proof. Also read the same checkpoints' reward diagnostics (AUC of `f`,
   discriminator accuracy) with the scan.
 
-**To launch** (on the push that sets the flags, the runner runs the variants one
+**To launch / scan** (on the push that sets the flags, the runner runs the variants one
 after the other, in the order of the list above): edit
 `.github/ci/train_phase0b.flag`, set `train=true` and, for each wanted arm,
 `train_airl_easy_easy_<variant>=true` (the flags `fresh_…` stay `false`: a
@@ -73,7 +124,10 @@ scan used the same 60 seeds):
 
 ```bash
 python -m experiments.scan_airl_checkpoints --cell easy_easy_branch28_ctrl --n-checkpoints 40 --n-seeds 60
+python -m experiments.scan_airl_checkpoints --cell easy_easy_branch28_std01 --n-checkpoints 40 --n-seeds 60
 ```
+(run these while no training is going on, or accept that they slow the
+running arm: the runner has 2 vCPUs.)
 
 The Adam state of the discriminator is not checkpointed, so every resume
 restarts it — in every arm alike, including the control.

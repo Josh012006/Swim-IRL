@@ -1,0 +1,2 @@
+timesteps,success_rate,mean_return,policy_std,expert_median_abs_z,expert_median_logpi,disc_acc_reconstructed,auc_f_alone,mean_f_expert,mean_f_recovered
+40000000,0.05,-38.81540244940358,0.1002640575170517,8.299530029296875,-42.20711898803711,0.9120443923129098,0.6275081038475037,-9.279605865478516,-13.876708984375
