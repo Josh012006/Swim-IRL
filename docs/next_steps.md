@@ -62,10 +62,65 @@ Reading, restricted to what these two runs show (one seed each):
 
 * `branch28_ent1e3` is **held**: it starts from the same 28M checkpoint,
   where the control shows nothing to prevent.
-* `branch60_std01` is **launched**: its reference is the default run's own
-  plateau (62–70M checkpoints), not the control, so the rule above applies as
-  written (supported if ≥ 0.25 held-out, not supported if ≤ 0.15). Caveat from
-  the `branch28` result: this reference is itself a single run.
+* `branch60_std01` was launched, then **stopped by hand within the first hour**:
+  after the `branch28` result its only reference is the default run's own
+  plateau, i.e. one run that we now know is not necessarily representative, so
+  its answer would be hard to read for ~21 h of runner. It has no result; its
+  partial checkpoints stay on the VM (`checkpoints/airl_easy_easy_branch60_std01/`).
+* Priority moves to the **frozen-reward test** below (item 1 of the short-term
+  list): judge the recovered reward itself, not through the adversarial
+  generator.
+
+### Frozen-reward test (`experiments/frozen_reward_ppo.py`)
+
+Freeze a recovered reward network and train a **brand-new PPO** on it in the real
+environment (no discriminator), then evaluate on the checkpoint scans' 60 held-out
+seeds and on 60 training-pool seeds (true success and return). If the fresh PPO
+learns to reach the goal, the reward is usable, whatever AIRL's own dynamics did.
+
+| Arm | Reward | Why |
+|---|---|---|
+| `true` | the environment's true reward | **control**: what a fresh PPO reaches at this budget |
+| `branch28_ctrl_40M` | AIRL base reward of the control arm at 40M | generator did not collapse (held-out 0.33) |
+| `branch28_std01_40M` | same, std-floor arm at 40M | generator collapsed at 36M (0.05) |
+| `default_40M` | default run at 40M (checkpoint, VM only) | same step as the two above; generator 0.08 |
+| *(not queued)* `default_180M`, `default_28M` | default run at 180M (`models/`) / 28M | can be added to the flag list |
+
+Reading: if the fresh PPOs reach about the same success with the `ctrl`, `std01`
+and `default_40M` rewards, the plateau is the adversarial generator's problem and
+the reward is intact. If `ctrl` does clearly better than `std01`/`default_40M`,
+the reward itself degrades with the collapse, which is the more serious case.
+The `true` arm bounds what is reachable: a recovered reward cannot be expected to
+beat it (calibration: already ≈ 0.7 at 0.5M steps).
+
+Choices that matter (all in the module docstring): the reward is the `base` part
+of `BasicShapedRewardNet` (AIRL's `reward_test`), **not** the shaped `f` the
+generator was trained on; one positive scale constant per arm (RMS of the reward
+over expert transitions, never centred) because the episode ends on success, so
+the sign of the per-step reward changes what is optimal; the mean scaled reward
+on expert transitions is printed at the start of each arm's log (negative: finishing
+fast pays; positive: staying alive pays). Same PPO settings as the AIRL generator
+(defaults, `ent_coef=0`, 2 envs × 2048), same training seed pool.
+
+**Budget.** 3M steps per arm, an evaluation (120 episodes) every 0.5M. A
+calibration run of the `true` arm in the sandbox (single run, 20 seeds per set)
+reached, **at 0.5M steps, success 0.70 on arbitrary seeds and 0.85 on pool seeds**
+(return +68), i.e. already close to the expert (0.73 / 0.99): a fresh PPO on the
+true reward learns fast here, so 3M leaves a margin for recovered rewards that
+are slower or worse. (NanoGoal-RL's README quotes ~12M steps for its easy expert,
+but that was a harder protocol; it should not be used as the budget.) Measured
+on the sandbox (same 2 vCPUs): fresh PPO ≈ 600–800 steps/s, AIRL ≈ 500 steps/s;
+the VM runs AIRL at 130–158 steps/s, so fresh PPO there should be ≈ 210–250
+steps/s: **≈ 4 h per arm (3M steps plus evaluations), ≈ 16 h for the four queued
+arms**. These are estimates scaled from the sandbox, not VM measurements.
+
+Launch: flags `frozen_reward_arms=true,branch28_ctrl_40M,branch28_std01_40M,default_40M`
+(comma-separated, run in this order; a failing arm, e.g. a missing checkpoint,
+is recorded and does not stop the next ones), `frozen_reward_steps`,
+`frozen_reward_eval_every`, plus `train=true`. Outputs:
+`experiments/results/phase0b_frozen_reward_<arm>.csv` (one row per evaluation),
+`models/phase0b_frozen_<arm>_policy.zip`, logs `logs/phase0b_frozen_<arm>.log`.
+Resumable after a restart and a no-op for a finished arm.
 
 ### Design (as prepared)
 

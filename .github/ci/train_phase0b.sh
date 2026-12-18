@@ -98,6 +98,13 @@ TRAIN_AIRL_EASY_EASY_BRANCH28_STD01=false
 FRESH_AIRL_EASY_EASY_BRANCH28_STD01=false
 TRAIN_AIRL_EASY_EASY_BRANCH60_STD01=false
 FRESH_AIRL_EASY_EASY_BRANCH60_STD01=false
+# Frozen-reward test (experiments/frozen_reward_ppo.py): a brand-new PPO trained on a FROZEN
+# recovered reward, one run per arm, comma-separated list (e.g. true,branch28_ctrl_40M).
+# Arms run in the order given, after every other requested cell; a failed arm does not stop
+# the next ones.
+FROZEN_REWARD_ARMS=""
+FROZEN_REWARD_STEPS=3000000
+FROZEN_REWARD_EVAL_EVERY=500000
 
 while IFS='=' read -r key value || [ -n "$key" ]; do
   [ -z "$key" ] && continue
@@ -130,6 +137,9 @@ while IFS='=' read -r key value || [ -n "$key" ]; do
     fresh_airl_easy_easy_branch28_std01) FRESH_AIRL_EASY_EASY_BRANCH28_STD01="$value" ;;
     train_airl_easy_easy_branch60_std01) TRAIN_AIRL_EASY_EASY_BRANCH60_STD01="$value" ;;
     fresh_airl_easy_easy_branch60_std01) FRESH_AIRL_EASY_EASY_BRANCH60_STD01="$value" ;;
+    frozen_reward_arms)            FROZEN_REWARD_ARMS="$value" ;;
+    frozen_reward_steps)           FROZEN_REWARD_STEPS="$value" ;;
+    frozen_reward_eval_every)      FROZEN_REWARD_EVAL_EVERY="$value" ;;
   esac
 done < "$FLAG_FILE"
 
@@ -140,6 +150,7 @@ log "GCL flags:  easy/easy=$TRAIN_GCL_EASY_EASY  easy/easy_medium=$TRAIN_GCL_EAS
 log "AIRL flags: easy/easy=$TRAIN_AIRL_EASY_EASY  easy/easy_medium=$TRAIN_AIRL_EASY_EASY_MEDIUM  medium/easy=$TRAIN_AIRL_MEDIUM_EASY  medium/easy_medium=$TRAIN_AIRL_MEDIUM_EASY_MEDIUM"
 log "AIRL stabilized flags: easy/easy=$TRAIN_AIRL_EASY_EASY_STABILIZED  easy/easy noent=$TRAIN_AIRL_EASY_EASY_STABILIZED_NOENT"
 log "AIRL branch flags: branch28_ctrl=$TRAIN_AIRL_EASY_EASY_BRANCH28_CTRL  branch28_ent1e3=$TRAIN_AIRL_EASY_EASY_BRANCH28_ENT1E3  branch28_std01=$TRAIN_AIRL_EASY_EASY_BRANCH28_STD01  branch60_std01=$TRAIN_AIRL_EASY_EASY_BRANCH60_STD01"
+log "Frozen-reward arms: '$FROZEN_REWARD_ARMS' steps=$FROZEN_REWARD_STEPS eval_every=$FROZEN_REWARD_EVAL_EVERY"
 log "n_envs=$N_ENVS"
 
 send_email "🚀 Swim-IRL Phase 0b training started ($SHA)" \
@@ -177,7 +188,7 @@ log_reporter() {
   while true; do
     sleep $interval
     local body="Phase 0b progress — $(date -u '+%Y-%m-%d %H:%M UTC')\nRun ID: $RUN_ID\n\n"
-    for logfile in "$WORK_DIR"/logs/phase0b_gcl_*.log "$WORK_DIR"/logs/phase0b_airl_*.log; do
+    for logfile in "$WORK_DIR"/logs/phase0b_gcl_*.log "$WORK_DIR"/logs/phase0b_airl_*.log "$WORK_DIR"/logs/phase0b_frozen_*.log; do
       if [ -f "$logfile" ]; then
         body+="=== $(basename "$logfile") ===\n$(tail -50 "$logfile")\n\n"
       fi
@@ -254,6 +265,34 @@ run_cell() {
   fi
 }
 
+# ── Helper: one frozen-reward PPO arm (see experiments/frozen_reward_ppo.py) ──────
+# Resumable and a no-op when the arm already finished, so a service restart that re-enters the
+# queue is harmless. Log is APPENDED for the same reason. A failure is recorded but does not
+# stop the remaining arms (e.g. a checkpoint that only exists on another machine).
+run_frozen_arm() {
+  local arm="$1"
+  local logfile="$WORK_DIR/logs/phase0b_frozen_${arm}.log"
+  rm -f "$WORK_DIR/logs/phase0b_frozen_${arm}.DONE" "$WORK_DIR/logs/phase0b_frozen_${arm}.FAILED"
+  log "Starting frozen-reward arm $arm (steps=$FROZEN_REWARD_STEPS, eval_every=$FROZEN_REWARD_EVAL_EVERY)..."
+  send_email "🟢 Swim-IRL frozen-reward — ${arm} started" \
+    "Frozen-reward PPO arm ${arm} started.\nRun ID: $RUN_ID\nCommit: $SHA"
+  RUN_ID="$RUN_ID" "$VENV/python" -u -m experiments.frozen_reward_ppo \
+      --arm "$arm" --steps "$FROZEN_REWARD_STEPS" --eval-every "$FROZEN_REWARD_EVAL_EVERY" \
+      --n-envs "$N_ENVS" --seed 0 >> "$logfile" 2>&1
+  local exit_code=$?
+  if [ "$exit_code" -eq 0 ]; then
+    touch "$WORK_DIR/logs/phase0b_frozen_${arm}.DONE"
+    send_email "✅ Swim-IRL frozen-reward — ${arm} complete" \
+      "Frozen-reward arm ${arm} finished.\nRun ID: $RUN_ID\n\n$(tail -8 "$logfile")"
+    log "Frozen-reward arm $arm complete."
+  else
+    echo "exit_code=$exit_code" > "$WORK_DIR/logs/phase0b_frozen_${arm}.FAILED"
+    log "Frozen-reward arm $arm FAILED -- exit_code=$exit_code"
+    send_email "❌ Swim-IRL frozen-reward — ${arm} FAILED" \
+      "Arm ${arm} failed with exit_code=$exit_code.\nRun ID: $RUN_ID\n\nLast logs:\n$(tail -50 "$logfile")"
+  fi
+}
+
 # ── Run all requested cells: GCL first, then AIRL ─────────────────────────────
 mkdir -p "$WORK_DIR/logs"
 
@@ -271,6 +310,11 @@ mkdir -p "$WORK_DIR/logs"
 [ "$TRAIN_AIRL_EASY_EASY_BRANCH28_ENT1E3" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_BRANCH28_ENT1E3" branch28_ent1e3
 [ "$TRAIN_AIRL_EASY_EASY_BRANCH28_STD01" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_BRANCH28_STD01" branch28_std01
 [ "$TRAIN_AIRL_EASY_EASY_BRANCH60_STD01" = "true" ] && [ "$TRAINING_FAILED" = "false" ] && run_cell airl easy easy "$FRESH_AIRL_EASY_EASY_BRANCH60_STD01" branch60_std01
+
+# Frozen-reward arms last (they need the reward nets of the cells above, when those were requested too)
+for frozen_arm in ${FROZEN_REWARD_ARMS//,/ }; do
+  run_frozen_arm "$frozen_arm"
+done
 
 # ── Reset flag file ───────────────────────────────────────────────────────────
 log "Resetting train_phase0b.flag..."
@@ -304,6 +348,9 @@ log "Resetting train_phase0b.flag..."
   echo "fresh_airl_easy_easy_branch28_std01=false"
   echo "train_airl_easy_easy_branch60_std01=false"
   echo "fresh_airl_easy_easy_branch60_std01=false"
+  echo "frozen_reward_arms="
+  echo "frozen_reward_steps=3000000"
+  echo "frozen_reward_eval_every=500000"
 } > "$FLAG_FILE"
 
 # ── Commit & push ─────────────────────────────────────────────────────────────
@@ -363,6 +410,12 @@ if [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch60_std01.DONE" ]; then
 elif [ -f "$WORK_DIR/logs/phase0b_airl_easy_easy_branch60_std01.FAILED" ]; then
   BODY+="❌ airl easy_easy_branch60_std01 FAILED"$'\n'
 fi
+for done_file in "$WORK_DIR"/logs/phase0b_frozen_*.DONE; do
+  [ -e "$done_file" ] && BODY+="✅ frozen-reward $(basename "$done_file" .DONE | sed 's/^phase0b_frozen_//') complete"$'\n'
+done
+for failed_file in "$WORK_DIR"/logs/phase0b_frozen_*.FAILED; do
+  [ -e "$failed_file" ] && BODY+="❌ frozen-reward $(basename "$failed_file" .FAILED | sed 's/^phase0b_frozen_//') FAILED"$'\n'
+done
 BODY+=$'\n'
 BODY+='- [ ] Review TensorBoard logs'$'\n'
 BODY+='- [ ] Compare GCL results to AIRL'$'\n'
