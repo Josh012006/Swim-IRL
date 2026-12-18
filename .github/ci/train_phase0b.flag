@@ -1,4 +1,4 @@
-train=false
+train=true
 train_gcl_easy_easy=false
 fresh_gcl_easy_easy=false
 train_gcl_easy_easy_medium=false
@@ -25,5 +25,5 @@ train_airl_easy_easy_branch28_ent1e3=false
 fresh_airl_easy_easy_branch28_ent1e3=false
 train_airl_easy_easy_branch28_std01=false
 fresh_airl_easy_easy_branch28_std01=false
-train_airl_easy_easy_branch60_std01=false
+train_airl_easy_easy_branch60_std01=true
 fresh_airl_easy_easy_branch60_std01=false
